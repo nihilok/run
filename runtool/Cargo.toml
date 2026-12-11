@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
 [dependencies]
-run = { path = "../run", version = "0.8.2" }
+run = { path = "../run", version = "0.9.0" }
 [lints]
 workspace = true
 [[bin]]
