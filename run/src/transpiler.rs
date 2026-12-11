@@ -92,14 +92,14 @@ pub fn transpile_to_shell_with_cd(
             format!("cd \"${{__SOURCE_DIR__:-${{__RUNFILE_DIR__:-.}}}}\"/{dir} || exit 1")
         };
 
-        if is_block {
+        if is_block || body.contains('\n') {
             let indented = indent(body, "    ");
             format!("{sanitised}() (\n    {cd_cmd}\n{indented}\n)")
         } else {
             format!("{sanitised}() (\n    {cd_cmd}\n    {body}\n)")
         }
-    } else if is_block {
-        // Block function - body already contains multiple lines
+    } else if is_block || body.contains('\n') {
+        // Block function or simple function with prepended param locals
         let indented = indent(body, "    ");
         format!("{sanitised}() {{\n{indented}\n}}")
     } else {
@@ -626,5 +626,25 @@ mod tests {
         let siblings = vec!["test:unit", "test:lint"];
         let result = rewrite_call_sites(body, &siblings);
         assert_eq!(result, "    test__unit\n    test__lint");
+    }
+
+    #[test]
+    fn test_transpile_multiline_simple_body_indents_all_lines() {
+        let body = "local env=\"$1\"\necho \"$env\"";
+        let result = transpile_to_shell("deploy", body, false);
+        assert_eq!(
+            result,
+            "deploy() {\n    local env=\"$1\"\n    echo \"$env\"\n}"
+        );
+    }
+
+    #[test]
+    fn test_transpile_multiline_simple_body_with_cd_indents_all_lines() {
+        let body = "local env=\"$1\"\necho \"$env\"";
+        let result = transpile_to_shell_with_cd("deploy", body, false, Some("./app"));
+        assert_eq!(
+            result,
+            "deploy() (\n    cd \"${__SOURCE_DIR__:-${__RUNFILE_DIR__:-.}}\"/./app || exit 1\n    local env=\"$1\"\n    echo \"$env\"\n)"
+        );
     }
 }

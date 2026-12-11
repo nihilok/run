@@ -182,8 +182,10 @@ pub(super) fn build_function_preamble(
         }
 
         let metadata = function_metadata.get(name);
-        let attributes: &[Attribute] =
-            metadata.map_or(&[] as &[Attribute], |m| m.attributes.as_slice());
+        let (attributes, params) = metadata.map_or(
+            (&[] as &[Attribute], &[] as &[crate::ast::Parameter]),
+            |m| (m.attributes.as_slice(), m.params.as_slice()),
+        );
         let func_interpreter = resolve_interpreter(name, attributes, None);
 
         if !target_interpreter.is_compatible_with(&func_interpreter) {
@@ -192,6 +194,7 @@ pub(super) fn build_function_preamble(
 
         // Rewrite call sites in the command template
         let rewritten_body = transpiler::rewrite_call_sites(command_template, &all_rewritable);
+        let effective_body = prepend_shell_param_locals(rewritten_body, params, &func_interpreter);
 
         let cd_dir = attributes.iter().find_map(|attr| match attr {
             Attribute::Cd(dir) => Some(dir.as_str()),
@@ -200,9 +203,9 @@ pub(super) fn build_function_preamble(
 
         let transpiled = match target_interpreter {
             TranspilerInterpreter::Pwsh => {
-                transpiler::transpile_to_pwsh_with_cd(name, &rewritten_body, false, cd_dir)
+                transpiler::transpile_to_pwsh_with_cd(name, &effective_body, false, cd_dir)
             }
-            _ => transpiler::transpile_to_shell_with_cd(name, &rewritten_body, false, cd_dir),
+            _ => transpiler::transpile_to_shell_with_cd(name, &effective_body, false, cd_dir),
         };
 
         preamble.push_str(&transpiled);
@@ -216,9 +219,15 @@ pub(super) fn build_function_preamble(
         }
 
         let metadata = function_metadata.get(name);
-        let (attributes, shebang) = metadata.map_or_else(
-            || (Vec::new(), None),
-            |m| (m.attributes.clone(), m.shebang.as_deref()),
+        let (attributes, shebang, params) = metadata.map_or_else(
+            || (Vec::new(), None, &[] as &[crate::ast::Parameter]),
+            |m| {
+                (
+                    m.attributes.clone(),
+                    m.shebang.as_deref(),
+                    m.params.as_slice(),
+                )
+            },
         );
         let func_interpreter = resolve_interpreter(name, &attributes, shebang);
 
@@ -233,6 +242,7 @@ pub(super) fn build_function_preamble(
             .collect::<Vec<_>>()
             .join("\n");
         let rewritten_body = transpiler::rewrite_call_sites(&body, &all_rewritable);
+        let effective_body = prepend_shell_param_locals(rewritten_body, params, &func_interpreter);
 
         let cd_dir = attributes.iter().find_map(|attr| match attr {
             Attribute::Cd(dir) => Some(dir.as_str()),
@@ -241,9 +251,9 @@ pub(super) fn build_function_preamble(
 
         let transpiled = match target_interpreter {
             TranspilerInterpreter::Pwsh => {
-                transpiler::transpile_to_pwsh_with_cd(name, &rewritten_body, true, cd_dir)
+                transpiler::transpile_to_pwsh_with_cd(name, &effective_body, true, cd_dir)
             }
-            _ => transpiler::transpile_to_shell_with_cd(name, &rewritten_body, true, cd_dir),
+            _ => transpiler::transpile_to_shell_with_cd(name, &effective_body, true, cd_dir),
         };
 
         preamble.push_str(&transpiled);
@@ -257,6 +267,32 @@ pub(super) fn build_function_preamble(
     }
 
     preamble
+}
+
+/// Prepend `local` parameter bindings to a sibling shell function body when
+/// generating a POSIX `sh` or `bash` script.
+///
+/// Leaves `Pwsh` bodies and parameterless functions unchanged.
+fn prepend_shell_param_locals(
+    body: String,
+    params: &[crate::ast::Parameter],
+    interpreter: &TranspilerInterpreter,
+) -> String {
+    if !matches!(
+        interpreter,
+        TranspilerInterpreter::Bash | TranspilerInterpreter::Sh
+    ) {
+        return body;
+    }
+
+    let param_locals = build_shell_param_locals(params, interpreter);
+    if param_locals.is_empty() {
+        body
+    } else if body.is_empty() {
+        param_locals
+    } else {
+        format!("{param_locals}\n{body}")
+    }
 }
 
 /// Build `local` declarations for shell function parameters.
@@ -1137,6 +1173,178 @@ mod tests {
             &resolve,
         );
         assert!(result.contains("function helper"));
+    }
+
+    #[test]
+    fn test_build_function_preamble_simple_sibling_with_params() {
+        let mut simple = HashMap::new();
+        simple.insert("deploy".to_string(), "echo \"$env:$version\"".to_string());
+        simple.insert("target".to_string(), "deploy prod".to_string());
+        let block = HashMap::new();
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "deploy".to_string(),
+            super::super::FunctionMetadata {
+                attributes: vec![],
+                shebang: None,
+                params: vec![
+                    make_param("env", None, false),
+                    make_param("version", Some("latest"), false),
+                ],
+            },
+        );
+        let resolve = |_: &str, _: &[Attribute], _: Option<&str>| TranspilerInterpreter::Bash;
+
+        let result = build_function_preamble(
+            "target",
+            &TranspilerInterpreter::Bash,
+            &simple,
+            &block,
+            &metadata,
+            &resolve,
+        );
+        assert!(
+            result.contains(
+                "deploy() {\n    local env=\"$1\"\n    local version=\"${2:-latest}\"\n    echo \"$env:$version\"\n}"
+            ),
+            "Unexpected preamble: {result}"
+        );
+    }
+
+    #[test]
+    fn test_build_function_preamble_block_sibling_with_params_and_rest() {
+        let simple = HashMap::new();
+        let mut block = HashMap::new();
+        block.insert(
+            "memory:forget".to_string(),
+            vec!["echo \"$id:$db\"".to_string()],
+        );
+        block.insert(
+            "collect".to_string(),
+            vec!["echo \"${items[@]}\"".to_string()],
+        );
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "memory:forget".to_string(),
+            super::super::FunctionMetadata {
+                attributes: vec![Attribute::Cd("./data".to_string())],
+                shebang: None,
+                params: vec![
+                    make_param("id", None, false),
+                    make_param("db", Some(".run-memory.db"), false),
+                ],
+            },
+        );
+        metadata.insert(
+            "collect".to_string(),
+            super::super::FunctionMetadata {
+                attributes: vec![],
+                shebang: None,
+                params: vec![make_param("items", None, true)],
+            },
+        );
+        let resolve = |_: &str, _: &[Attribute], _: Option<&str>| TranspilerInterpreter::Bash;
+
+        let result = build_function_preamble(
+            "target",
+            &TranspilerInterpreter::Bash,
+            &simple,
+            &block,
+            &metadata,
+            &resolve,
+        );
+        assert!(
+            result.contains(
+                "    local id=\"$1\"\n    local db=\"${2:-.run-memory.db}\"\n    echo \"$id:$db\""
+            ),
+            "Missing block param locals in: {result}"
+        );
+        assert!(
+            result
+                .contains("collect() {\n    local -a items=(\"$@\")\n    echo \"${items[@]}\"\n}"),
+            "Missing Bash rest array param in: {result}"
+        );
+
+        let resolve_sh = |_: &str, _: &[Attribute], _: Option<&str>| TranspilerInterpreter::Sh;
+        let sh_result = build_function_preamble(
+            "target",
+            &TranspilerInterpreter::Sh,
+            &simple,
+            &block,
+            &metadata,
+            &resolve_sh,
+        );
+        assert!(
+            sh_result.contains("collect() {\n    local items=\"$*\"\n"),
+            "Expected POSIX sh scalar rest param in: {sh_result}"
+        );
+    }
+
+    #[test]
+    fn test_build_function_preamble_pwsh_ignores_shell_param_locals() {
+        let mut simple = HashMap::new();
+        simple.insert("helper".to_string(), "Write-Host $args[0]".to_string());
+        let block = HashMap::new();
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "helper".to_string(),
+            super::super::FunctionMetadata {
+                attributes: vec![],
+                shebang: None,
+                params: vec![make_param("name", None, false)],
+            },
+        );
+        let resolve = |_: &str, _: &[Attribute], _: Option<&str>| TranspilerInterpreter::Pwsh;
+
+        let result = build_function_preamble(
+            "target",
+            &TranspilerInterpreter::Pwsh,
+            &simple,
+            &block,
+            &metadata,
+            &resolve,
+        );
+        assert!(
+            !result.contains("local name"),
+            "Pwsh should not receive bash local: {result}"
+        );
+    }
+
+    #[test]
+    fn test_build_function_preamble_sh_sibling_keeps_scalar_rest_in_bash_target() {
+        let mut simple = HashMap::new();
+        simple.insert("sh_rest".to_string(), "echo \"$items\"".to_string());
+        let block = HashMap::new();
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "sh_rest".to_string(),
+            super::super::FunctionMetadata {
+                attributes: vec![Attribute::Shell(crate::ast::ShellType::Sh)],
+                shebang: None,
+                params: vec![make_param("items", None, true)],
+            },
+        );
+        let resolve = |_: &str, attrs: &[Attribute], _: Option<&str>| {
+            for attr in attrs {
+                if let Attribute::Shell(st) = attr {
+                    return TranspilerInterpreter::from_shell_type(st);
+                }
+            }
+            TranspilerInterpreter::Bash
+        };
+
+        let result = build_function_preamble(
+            "target",
+            &TranspilerInterpreter::Bash,
+            &simple,
+            &block,
+            &metadata,
+            &resolve,
+        );
+        assert!(
+            result.contains("sh_rest() {\n    local items=\"$*\"\n    echo \"$items\"\n}"),
+            "Expected sh sibling to keep scalar rest param in bash target: {result}"
+        );
     }
 
     // --- Polyglot arg preamble tests ---

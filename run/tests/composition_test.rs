@@ -1139,3 +1139,151 @@ caller() {
         "Expected helper to receive 'beta' as second arg, got: {stdout}"
     );
 }
+
+#[test]
+fn test_sibling_shell_named_params_and_defaults() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    let runfile = r#"
+simple_sub(env: str, tag = "latest") echo "simple:$env:$tag"
+
+block_sub(name: str, role = "viewer") {
+    echo "block:$name:$role"
+}
+
+workflow(target: str) {
+    simple_sub "$target"
+    simple_sub "$target" "v2"
+    block_sub "$target"
+    block_sub "$target" "admin"
+}
+"#;
+    create_runfile(temp_dir.path(), runfile);
+
+    let output = Command::new(&binary)
+        .args(["workflow", "prod"])
+        .current_dir(temp_dir.path())
+        .env("HOME", temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "Command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("simple:prod:latest"), "got: {stdout}");
+    assert!(stdout.contains("simple:prod:v2"), "got: {stdout}");
+    assert!(stdout.contains("block:prod:viewer"), "got: {stdout}");
+    assert!(stdout.contains("block:prod:admin"), "got: {stdout}");
+}
+
+#[test]
+fn test_sibling_shell_param_shadows_caller_local_variable() {
+    // Regression test for memory:roundtrip -> memory:forget pattern:
+    // Caller defines `local id=""`, computes `stored_id`, and passes `memory:forget "$stored_id" "$db"`.
+    // The sibling MUST bind its own `local id="$1"` rather than inheriting caller's empty `id`.
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    let runfile = r#"
+ns:init(db = "default.db") {
+    echo "init=$db"
+}
+
+ns:forget(id: str, db = "default.db") {
+    if [ -z "$id" ]; then
+        echo "missing id" >&2
+        return 1
+    fi
+    echo "forgot=$id db=$db"
+}
+
+ns:roundtrip(content: str, id = "", db = "default.db") {
+    ns:init "$db"
+    stored_id="item-${content}"
+    ns:forget "$stored_id" "$db"
+    echo "caller_id_after=$id"
+}
+"#;
+    create_runfile(temp_dir.path(), runfile);
+
+    let output = Command::new(&binary)
+        .args(["ns:roundtrip", "hello", "", "/tmp/custom.db"])
+        .current_dir(temp_dir.path())
+        .env("HOME", temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "Command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("init=/tmp/custom.db"), "got: {stdout}");
+    assert!(
+        stdout.contains("forgot=item-hello db=/tmp/custom.db"),
+        "got: {stdout}"
+    );
+    assert!(stdout.contains("caller_id_after=\n"), "got: {stdout}");
+}
+
+#[test]
+fn test_sibling_shell_rest_param_and_cd_attribute() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    fs::create_dir(temp_dir.path().join("subdir")).unwrap();
+
+    let runfile = r#"
+# @cd ./subdir
+sub:check(label: str) {
+    echo "$label:$(basename "$PWD")"
+}
+
+# @cd ./subdir
+sub:simple(label: str) echo "simple:$label:$(basename "$PWD")"
+
+# @shell bash
+collect(prefix: str, ...items) {
+    echo "prefix=$prefix count=${#items[@]}"
+    for item in "${items[@]}"; do
+        echo "item=$item"
+    done
+}
+
+# @shell sh
+collect_sh(prefix: str, ...items) echo "sh:$prefix:$items"
+
+# @shell bash
+runner() {
+    sub:check "dir"
+    sub:simple "one"
+    collect "hdr" "one two" "three"
+    collect_sh "hdr" "alpha" "beta"
+}
+"#;
+    create_runfile(temp_dir.path(), runfile);
+
+    let output = Command::new(&binary)
+        .arg("runner")
+        .current_dir(temp_dir.path())
+        .env("HOME", temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "Command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("dir:subdir"), "got: {stdout}");
+    assert!(stdout.contains("simple:one:subdir"), "got: {stdout}");
+    assert!(stdout.contains("prefix=hdr count=2"), "got: {stdout}");
+    assert!(stdout.contains("item=one two"), "got: {stdout}");
+    assert!(stdout.contains("item=three"), "got: {stdout}");
+    assert!(stdout.contains("sh:hdr:alpha beta"), "got: {stdout}");
+}
