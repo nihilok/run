@@ -20,6 +20,12 @@ pub fn execute_script(script: &str, filename: Option<&str>) {
 
     let mut interpreter = interpreter::Interpreter::new();
     if let Err(e) = interpreter.execute(program) {
+        if let Some(exit_err) = e.downcast_ref::<interpreter::ExitCodeError>() {
+            if let Some(ref msg) = exit_err.message {
+                eprintln!("error: {msg}");
+            }
+            std::process::exit(exit_err.code);
+        }
         eprintln!("error: {e}");
         std::process::exit(1);
     }
@@ -52,6 +58,12 @@ pub fn execute_file(path: &PathBuf) {
     let mut interpreter = interpreter::Interpreter::new();
     interpreter.set_runfile_dir(Some(base_dir.to_path_buf()));
     if let Err(e) = interpreter.execute(program) {
+        if let Some(exit_err) = e.downcast_ref::<interpreter::ExitCodeError>() {
+            if let Some(ref msg) = exit_err.message {
+                eprintln!("error: {msg}");
+            }
+            std::process::exit(exit_err.code);
+        }
         eprintln!("error: {e}");
         std::process::exit(1);
     }
@@ -114,9 +126,14 @@ pub fn run_function_call(
     let resolved_target = interpreter.resolve_target(function_name, args);
     let mut exec_result = Ok(());
 
-    if let Some((target_name, _target_args)) = &resolved_target {
-        exec_result =
-            execute_dependencies(&mut interpreter, target_name, parallel, jobs, show_script);
+    if let Some((target_name, target_args)) = &resolved_target {
+        if !show_script {
+            exec_result = interpreter.validate_function_args(target_name, target_args);
+        }
+        if exec_result.is_ok() {
+            exec_result =
+                execute_dependencies(&mut interpreter, target_name, parallel, jobs, show_script);
+        }
     }
 
     // Run the main target if dependencies succeeded
@@ -143,6 +160,12 @@ pub fn run_function_call(
     }
 
     if let Err(e) = exec_result {
+        if let Some(exit_err) = e.downcast_ref::<interpreter::ExitCodeError>() {
+            if let Some(ref msg) = exit_err.message {
+                eprintln!("error: {msg}");
+            }
+            std::process::exit(exit_err.code);
+        }
         eprintln!("error: {e}");
         std::process::exit(1);
     }

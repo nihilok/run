@@ -16,8 +16,8 @@ deploy(env: str, version = "latest") { ... }
 
 > **`@arg` type vs. signature type hint:** The type keyword in `@arg` and the type annotation in the function signature serve related but distinct purposes:
 >
-> - **Signature type hint** (e.g., `env: str`) is the primary driver. When a typed signature is present, it controls the MCP JSON schema type *and*, in polyglot functions (Python, Node.js, Ruby), drives automatic runtime value conversion.
-> - **`@arg` type keyword** (e.g., `# @arg env string …`) is a fallback. It sets the MCP schema type for parameters with no annotation, and for functions with no signature at all (shell functions that use `$1`, `$2`). It does not change runtime conversion.
+> - **Signature type hint** (e.g., `env: str`, `count: int`) is the primary driver. When a typed signature is present, it controls the MCP JSON schema type, validates supplied arguments before execution in both shell and polyglot functions (exiting with code `2` on mismatch, or JSON-RPC `-32602` in MCP; see [Types in signatures](./arguments.md#types-in-signatures)), *and*, in polyglot functions (Python, Node.js, Ruby), drives automatic runtime value conversion.
+> - **`@arg` type keyword** (e.g., `# @arg env string …`) is a fallback. It sets the MCP schema type for parameters with no annotation, and for functions with no signature at all (shell functions that use `$1`, `$2`). It does not change runtime validation or conversion.
 > - **Untyped defaults:** when neither an annotation nor an `@arg` type is given, an integer or `true`/`false` default is advertised as `integer`/`boolean`.
 > - **`@arg` description** is always used regardless of whether a signature type hint is present.
 > - The two do not need to agree, but keeping them consistent is recommended. If they conflict, a non-string signature type hint wins for MCP schema generation.

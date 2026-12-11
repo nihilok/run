@@ -18,7 +18,7 @@
   # run deploy staging        -> uses version "latest"
   # run deploy staging v1.2.3 -> overrides the default
   ```
-- Calls missing a required argument fail before execution.
+- Calls missing a required argument fail before execution with exit code `2` and an error message naming the missing parameter(s).
 - Default values may be quoted; the target shell expands them.
 
 ## Rest parameters
@@ -60,11 +60,14 @@ greet(name, greeting = "Hello") {
 Type hints apply real conversions in polyglot scripts: `int` wraps in `int()`/`parseInt()`/`.to_i`, `float` wraps in `float()`/`parseFloat()`/`.to_f`, `bool` performs truth-checking, and `object` parses a JSON string via `json.loads()`/`JSON.parse()`. See [Polyglot commands](./polyglot-commands.md) for the full mapping table.
 
 ## Types in signatures
-Type hints (`str`, `int`, `float`/`number`, `bool`, `object`/`obj`/`dict`) are used for MCP schema generation. In shell functions, conversion is up to your script. In polyglot functions (Python, Node.js, Ruby), typed parameters are automatically converted when injected:
-- `int`/`integer` — parsed as an integer
-- `float`/`number` — parsed as a floating-point number
-- `bool`/`boolean` — parsed as a boolean (truthy: `true`, `1`, `yes`)
-- `object`/`obj`/`dict` — parsed from a JSON string into a native object/dict
+Type hints (`str`/`string`, `int`/`integer`, `float`/`number`, `bool`/`boolean`, `object`/`obj`/`dict`) drive MCP schema generation, polyglot value conversion, **and pre-execution runtime validation** in both shell and polyglot functions (as well as MCP `tools/call` type checking). Invalid arguments fail before executing the function body with exit code `2` on the CLI (or JSON-RPC `-32602` in MCP):
+- `str`/`string` — accepts any string value (including empty strings `""`).
+- `int`/`integer` — base-10 signed integers (`i64`, e.g., `0`, `500`, `-42`; rejects non-integers like `abc`, `3.14`, or `""`).
+- `float`/`number` — finite floating-point numbers (e.g., `3.14`, `-0.5`, `42`, `1e5`; rejects `abc`, `NaN`, `inf`, or `""`).
+- `bool`/`boolean` — `true`, `false`, `1`, `0`, `yes`, or `no` (case-insensitive; rejects unrecognized values like `maybe` or `2`).
+- `object`/`obj`/`dict` — valid JSON object syntax (`{...}`, e.g., `'{"key":"value"}'`; rejects invalid JSON or non-object JSON literals such as arrays, numbers, or strings). In MCP `tools/call`, must be a JSON object.
+
+Omitted optional typed parameters (e.g. `q(min: int = 500)` called as `run q`) use their declared default without error.
 
 Signature type hints take precedence over any type keyword in a matching `@arg` attribute. The `@arg` type is only consulted when the function has no typed signature (e.g., legacy shell functions using `$1`, `$2`). See [`@arg` type vs. signature type hint](./attributes-and-interpreters.md#descriptions-and-args) for the full precedence rules.
 

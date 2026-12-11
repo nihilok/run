@@ -77,6 +77,10 @@ fn load_merged_program() -> Result<Program, JsonRpcError> {
 struct ToolArgSpec {
     /// Positional mapping: 1-based position -> sanitised MCP property key
     positional: HashMap<usize, String>,
+    /// Declared signature parameter types (by parameter name)
+    param_types: HashMap<String, crate::ast::ArgType>,
+    /// Default values by 1-based position (for omitted optional params before later args)
+    defaults: HashMap<usize, String>,
     /// Rest parameter name (if signature defines `...rest`)
     rest_param: Option<String>,
     /// All declared MCP property keys (excluding built-in `timeout`)
@@ -87,6 +91,8 @@ struct ToolArgSpec {
 
 fn collect_arg_spec(program: &Program, tool_name: &str) -> ToolArgSpec {
     let mut positional: HashMap<usize, String> = HashMap::new();
+    let mut param_types: HashMap<String, crate::ast::ArgType> = HashMap::new();
+    let mut defaults: HashMap<usize, String> = HashMap::new();
     let mut rest_param: Option<String> = None;
     let mut declared_keys: HashSet<String> = HashSet::new();
     let mut required_keys: Vec<String> = Vec::new();
@@ -131,8 +137,12 @@ fn collect_arg_spec(program: &Program, tool_name: &str) -> ToolArgSpec {
                 if param.is_rest {
                     rest_param = Some(param.name.clone());
                 } else {
-                    positional.insert(idx + 1, param.name.clone());
-                    if param.default_value.is_none() {
+                    let pos = idx + 1;
+                    positional.insert(pos, param.name.clone());
+                    param_types.insert(param.name.clone(), param.param_type.clone());
+                    if let Some(ref default) = param.default_value {
+                        defaults.insert(pos, default.clone());
+                    } else {
                         required_keys.push(param.name.clone());
                     }
                 }
@@ -143,10 +153,44 @@ fn collect_arg_spec(program: &Program, tool_name: &str) -> ToolArgSpec {
 
     ToolArgSpec {
         positional,
+        param_types,
+        defaults,
         rest_param,
         declared_keys,
         required_keys,
     }
+}
+
+fn validate_mcp_json_type(
+    param_name: &str,
+    arg_type: &crate::ast::ArgType,
+    value: &serde_json::Value,
+) -> Result<(), JsonRpcError> {
+    let valid = match arg_type {
+        crate::ast::ArgType::String => true,
+        crate::ast::ArgType::Integer => value.as_i64().is_some(),
+        crate::ast::ArgType::Float => value.as_f64().is_some_and(f64::is_finite),
+        crate::ast::ArgType::Boolean => value.is_boolean(),
+        crate::ast::ArgType::Object => value.is_object(),
+    };
+
+    if valid {
+        return Ok(());
+    }
+
+    let expected = match arg_type {
+        crate::ast::ArgType::String => "string",
+        crate::ast::ArgType::Integer => "integer",
+        crate::ast::ArgType::Float => "number",
+        crate::ast::ArgType::Boolean => "boolean",
+        crate::ast::ArgType::Object => "object",
+    };
+
+    Err(JsonRpcError {
+        code: -32602,
+        message: format!("Invalid value for '{param_name}': expected {expected}, got {value}"),
+        data: None,
+    })
 }
 
 /// Map JSON arguments to positional shell arguments
@@ -205,6 +249,14 @@ pub(super) fn map_arguments_to_positional(
         });
     }
 
+    for (param_name, arg_type) in &spec.param_types {
+        if let Some(value) = args_obj.get(param_name)
+            && !value.is_null()
+        {
+            validate_mcp_json_type(param_name, arg_type, value)?;
+        }
+    }
+
     let rest_items = match spec.rest_param.as_deref() {
         Some(rest_name) => match args_obj.get(rest_name) {
             None | Some(serde_json::Value::Null) => None,
@@ -239,12 +291,14 @@ pub(super) fn map_arguments_to_positional(
 
     let mut positional_args = vec![String::new(); positional_len];
     for (position, param_name) in &spec.positional {
-        if *position > 0
-            && *position <= positional_args.len()
-            && let Some(value) = args_obj.get(param_name)
-            && !value.is_null()
-        {
-            positional_args[*position - 1] = value_to_string(value);
+        if *position > 0 && *position <= positional_args.len() {
+            if let Some(value) = args_obj.get(param_name)
+                && !value.is_null()
+            {
+                positional_args[*position - 1] = value_to_string(value);
+            } else if let Some(default) = spec.defaults.get(position) {
+                positional_args[*position - 1].clone_from(default);
+            }
         }
     }
 
@@ -818,5 +872,50 @@ mod tests {
         let result = value_to_string(&val);
         assert!(result.contains("key"));
         assert!(result.contains("value"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_map_arguments_rejects_type_mismatches_and_preserves_skipped_defaults() {
+        let original_cwd = env::current_dir().unwrap();
+        let (_temp, path) = setup_runfile(
+            r#"
+# @desc Typed tool
+check(count: int = 10, ratio: float = 1.5, flag: bool = true, cfg: object = "{}") {
+    echo "$count $ratio $flag $cfg"
+}
+"#,
+        );
+        env::set_current_dir(&path).unwrap();
+        disable_global_merge();
+
+        let bad_int = map_arguments_to_positional("check", &json!({ "count": "abc" }));
+        let bad_float = map_arguments_to_positional("check", &json!({ "ratio": "1.5" }));
+        let bad_bool = map_arguments_to_positional("check", &json!({ "flag": "yes" }));
+        let bad_obj = map_arguments_to_positional("check", &json!({ "cfg": [1, 2] }));
+        let null_opt =
+            map_arguments_to_positional("check", &json!({ "count": null, "flag": false }));
+        let all_valid = map_arguments_to_positional(
+            "check",
+            &json!({ "count": 5, "ratio": 2.25, "flag": true, "cfg": { "a": 1 } }),
+        );
+
+        enable_global_merge();
+        env::set_current_dir(original_cwd).unwrap();
+
+        for (res, expected_field) in [
+            (bad_int, "count"),
+            (bad_float, "ratio"),
+            (bad_bool, "flag"),
+            (bad_obj, "cfg"),
+        ] {
+            let err = res.unwrap_err();
+            assert_eq!(err.code, -32602);
+            assert!(err.message.contains(expected_field), "{}", err.message);
+        }
+
+        // Skipping earlier optional params preserves defaults in positional slots
+        assert_eq!(null_opt.unwrap(), vec!["10", "1.5", "false"]);
+        assert_eq!(all_valid.unwrap(), vec!["5", "2.25", "true", r#"{"a":1}"#]);
     }
 }

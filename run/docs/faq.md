@@ -25,7 +25,7 @@ Run `run --install-completion` (auto-detects shell) or `run --generate-completio
 Use `run --working-dir /path/to/project <function> ...` so discovery happens in that directory.
 
 ## Are type hints enforced at runtime?
-In shell functions, no — types power documentation and MCP schemas only. In polyglot functions (Python, Node.js, Ruby), `int`, `float`, `bool`, and `object` types trigger automatic conversion of CLI string arguments. Validate inside your function for anything beyond that.
+Yes. Typed signature parameters (`str`, `int`, `float`, `bool`, `object`) are validated before execution in both shell and polyglot functions (failing with exit code `2` before the body runs, or JSON-RPC `-32602` in MCP). In polyglot functions (Python, Node.js, Ruby), `int`, `float`, `bool`, and `object` also convert the validated CLI arguments into native values. See [Arguments](./arguments.md#types-in-signatures).
 
 ## Is it safe to keep secrets in functions when using MCP?
 Theoretically, yes. MCP exposes only the schema (names, descriptions, parameter shapes). Function bodies are not sent to the agent. 

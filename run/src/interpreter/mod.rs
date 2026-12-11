@@ -14,6 +14,48 @@ use crate::utils;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// Error carrying a specific process exit code and optional error message.
+#[derive(Debug)]
+pub struct ExitCodeError {
+    pub code: i32,
+    pub message: Option<String>,
+}
+
+impl ExitCodeError {
+    #[must_use]
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: Some(message.into()),
+        }
+    }
+
+    #[must_use]
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::new(2, message)
+    }
+
+    #[must_use]
+    pub fn silent(code: i32) -> Self {
+        Self {
+            code,
+            message: None,
+        }
+    }
+}
+
+impl std::fmt::Display for ExitCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(ref msg) = self.message {
+            write!(f, "{msg}")
+        } else {
+            write!(f, "command failed with exit code {}", self.code)
+        }
+    }
+}
+
+impl std::error::Error for ExitCodeError {}
+
 #[derive(Clone)]
 pub(crate) struct FunctionMetadata {
     pub(crate) attributes: Vec<Attribute>,
@@ -262,6 +304,68 @@ impl Interpreter {
         }
 
         None
+    }
+
+    /// Validate CLI arguments against the resolved target function's parameter signature.
+    ///
+    /// # Errors
+    /// Returns [`ExitCodeError`] (code 2) when required arguments are missing or
+    /// supplied arguments fail declared type validation.
+    pub fn validate_function_args(
+        &self,
+        target_name: &str,
+        args: &[String],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let params = self
+            .function_metadata
+            .get(target_name)
+            .map_or(&[] as &[crate::ast::Parameter], |m| m.params.as_slice());
+        Self::validate_params(target_name, params, args)
+    }
+
+    fn validate_params(
+        function_name: &str,
+        params: &[crate::ast::Parameter],
+        args: &[String],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if params.is_empty() {
+            return Ok(());
+        }
+
+        let mut missing = Vec::new();
+        for (i, param) in params.iter().enumerate() {
+            if param.is_rest {
+                for arg in args.get(i..).unwrap_or(&[]) {
+                    if let Err(expected) = utils::validate_param_value(&param.param_type, arg) {
+                        return Err(Box::new(ExitCodeError::usage(format!(
+                            "Invalid argument '{arg}' for parameter '{}' of '{function_name}': expected {expected}",
+                            param.name
+                        ))));
+                    }
+                }
+                break;
+            }
+
+            if let Some(val) = args.get(i) {
+                if let Err(expected) = utils::validate_param_value(&param.param_type, val) {
+                    return Err(Box::new(ExitCodeError::usage(format!(
+                        "Invalid argument '{val}' for parameter '{}' of '{function_name}': expected {expected}",
+                        param.name
+                    ))));
+                }
+            } else if param.default_value.is_none() {
+                missing.push(param.name.as_str());
+            }
+        }
+
+        if !missing.is_empty() {
+            return Err(Box::new(ExitCodeError::usage(format!(
+                "Missing required argument(s) for '{function_name}': {}",
+                missing.join(", ")
+            ))));
+        }
+
+        Ok(())
     }
 
     /// Executes a parsed program (AST).
@@ -746,6 +850,10 @@ impl Interpreter {
         args: &[String],
         attributes: &[Attribute],
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.show_script {
+            self.validate_function_args(target_name, args)?;
+        }
+
         let (source_dir, cd_dir) = self.resolve_source_and_cd_dirs(attributes)?;
         self.last_working_directory = cd_dir.as_ref().map(|p| p.display().to_string());
 
@@ -886,6 +994,10 @@ impl Interpreter {
         attributes: &[Attribute],
         shebang: Option<&str>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.show_script {
+            self.validate_function_args(target_name, args)?;
+        }
+
         let (source_dir, cd_dir) = self.resolve_source_and_cd_dirs(attributes)?;
         self.last_working_directory = cd_dir.as_ref().map(|p| p.display().to_string());
 
@@ -1766,5 +1878,99 @@ mod tests {
         let (attrs, shebang) = interp.get_block_function_metadata("nonexistent");
         assert_eq!(attrs, Vec::<crate::ast::Attribute>::new());
         assert!(shebang.is_none());
+    }
+
+    #[test]
+    fn test_validate_params_missing_required() {
+        use crate::ast::{ArgType, Parameter};
+
+        let params = vec![
+            Parameter {
+                name: "env".to_string(),
+                param_type: ArgType::String,
+                default_value: None,
+                is_rest: false,
+            },
+            Parameter {
+                name: "target".to_string(),
+                param_type: ArgType::String,
+                default_value: None,
+                is_rest: false,
+            },
+            Parameter {
+                name: "tag".to_string(),
+                param_type: ArgType::String,
+                default_value: Some("latest".to_string()),
+                is_rest: false,
+            },
+        ];
+
+        let err = Interpreter::validate_params("deploy", &params, &[]).unwrap_err();
+        let exit_err = err.downcast_ref::<ExitCodeError>().unwrap();
+        assert_eq!(exit_err.code, 2);
+        let msg = exit_err.message.as_deref().unwrap();
+        assert!(msg.contains("deploy"), "msg: {msg}");
+        assert!(msg.contains("env, target"), "msg: {msg}");
+
+        assert!(
+            Interpreter::validate_params("deploy", &params, &["prod".into(), "api".into()]).is_ok()
+        );
+    }
+
+    #[test]
+    fn test_validate_params_typed_and_optional() {
+        use crate::ast::{ArgType, Parameter};
+
+        let params = vec![
+            Parameter {
+                name: "min".to_string(),
+                param_type: ArgType::Integer,
+                default_value: Some("500".to_string()),
+                is_rest: false,
+            },
+            Parameter {
+                name: "label".to_string(),
+                param_type: ArgType::String,
+                default_value: Some(String::new()),
+                is_rest: false,
+            },
+        ];
+
+        // Omitted optional integer succeeds
+        assert!(Interpreter::validate_params("q", &params, &[]).is_ok());
+        // Valid integer and explicit empty string for str succeed
+        assert!(Interpreter::validate_params("q", &params, &["42".into(), String::new()]).is_ok());
+
+        // Invalid integer fails with code 2 and descriptive message
+        let err = Interpreter::validate_params("q", &params, &["abc".into()]).unwrap_err();
+        let exit_err = err.downcast_ref::<ExitCodeError>().unwrap();
+        assert_eq!(exit_err.code, 2);
+        let msg = exit_err.message.as_deref().unwrap();
+        assert!(msg.contains('q'), "msg: {msg}");
+        assert!(msg.contains("min"), "msg: {msg}");
+        assert!(msg.contains("abc"), "msg: {msg}");
+        assert!(msg.contains("integer"), "msg: {msg}");
+    }
+
+    #[test]
+    fn test_validate_params_rest_typed_and_empty() {
+        use crate::ast::{ArgType, Parameter};
+
+        let params = vec![Parameter {
+            name: "ids".to_string(),
+            param_type: ArgType::Integer,
+            default_value: None,
+            is_rest: true,
+        }];
+
+        // Rest param with zero args succeeds
+        assert!(Interpreter::validate_params("batch", &params, &[]).is_ok());
+        // Rest param with valid args succeeds
+        assert!(Interpreter::validate_params("batch", &params, &["1".into(), "2".into()]).is_ok());
+        // Rest param with invalid item fails
+        let err = Interpreter::validate_params("batch", &params, &["1".into(), "bad".into()])
+            .unwrap_err();
+        let exit_err = err.downcast_ref::<ExitCodeError>().unwrap();
+        assert_eq!(exit_err.code, 2);
     }
 }

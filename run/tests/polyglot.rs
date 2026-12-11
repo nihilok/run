@@ -694,3 +694,185 @@ bash_func() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Explicit bash"));
 }
+
+#[test]
+fn test_python_typed_param_validation() {
+    if !is_python_available() {
+        return;
+    }
+
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("py_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+# @shell python
+calc(count: int, ratio: float, flag: bool, cfg: object) {{
+    open("{}", "w").close()
+    print(f"{{type(count).__name__}}={{count}} {{type(ratio).__name__}}={{ratio}} {{type(flag).__name__}}={{flag}} {{type(cfg).__name__}}={{cfg['k']}}")
+}}
+"#,
+            marker.display()
+        ),
+    );
+
+    let ok_out = Command::new(&binary)
+        .args(["calc", "42", "2.5", "yes", r#"{"k":"v"}"#])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(marker.exists());
+    let stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(
+        stdout.contains("int=42 float=2.5 bool=True dict=v"),
+        "stdout: {stdout}"
+    );
+    std::fs::remove_file(&marker).unwrap();
+
+    // Missing required arg fails cleanly before running Python body
+    let missing_out = Command::new(&binary)
+        .args(["calc", "42"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(missing_out.status.code(), Some(2));
+    assert!(
+        !marker.exists(),
+        "Python body must not run when required args are missing"
+    );
+    let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(missing_stderr.contains("ratio"), "stderr: {missing_stderr}");
+
+    // Invalid typed args fail cleanly in Rust with exit code 2 (no Python Traceback)
+    let bad_out = Command::new(&binary)
+        .args(["calc", "abc", "2.5", "yes", r#"{"k":"v"}"#])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(
+        !marker.exists(),
+        "Python body must not run on invalid typed arg"
+    );
+    let stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(!stderr.contains("Traceback"), "stderr: {stderr}");
+    assert!(stderr.contains("calc"), "stderr: {stderr}");
+    assert!(stderr.contains("count"), "stderr: {stderr}");
+    assert!(stderr.contains("abc"), "stderr: {stderr}");
+}
+
+#[test]
+fn test_node_typed_param_validation() {
+    if !is_node_available() {
+        return;
+    }
+
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("node_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+# @shell node
+check(count: int, cfg: object, flag: bool = true) {{
+    require("fs").writeFileSync("{}", "1");
+    console.log(typeof count + "=" + count + " " + typeof cfg + "=" + cfg.ok + " " + typeof flag + "=" + flag);
+}}
+"#,
+            marker.display()
+        ),
+    );
+
+    let ok_out = Command::new(&binary)
+        .args(["check", "7", r#"{"ok":true}"#, "no"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(marker.exists());
+    assert!(String::from_utf8_lossy(&ok_out.stdout).contains("number=7 object=true boolean=false"));
+    std::fs::remove_file(&marker).unwrap();
+
+    // Previously parseInt("abc", 10) silently produced NaN inside Node; now rejected pre-execution
+    let bad_out = Command::new(&binary)
+        .args(["check", "abc", r#"{"ok":true}"#])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(
+        !marker.exists(),
+        "Node body must not run on invalid typed arg"
+    );
+    let stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(stderr.contains("count"), "stderr: {stderr}");
+    assert!(stderr.contains("abc"), "stderr: {stderr}");
+}
+
+#[test]
+fn test_ruby_typed_param_validation() {
+    if !is_ruby_available() {
+        return;
+    }
+
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("ruby_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r##"
+# @shell ruby
+check(count: int, ratio: float, flag: bool = true) {{
+    File.write("{}", "1")
+    puts "#{{count}}:#{{ratio}}:#{{flag}}"
+}}
+"##,
+            marker.display()
+        ),
+    );
+
+    let ok_out = Command::new(&binary)
+        .args(["check", "12", "3.5", "NO"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(marker.exists());
+    assert!(String::from_utf8_lossy(&ok_out.stdout).contains("12:3.5:false"));
+    std::fs::remove_file(&marker).unwrap();
+
+    // Previously "abc".to_i silently coerced to 0 in Ruby; now rejected pre-execution
+    let bad_out = Command::new(&binary)
+        .args(["check", "abc", "3.5"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(
+        !marker.exists(),
+        "Ruby body must not run on invalid typed arg"
+    );
+    let stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(stderr.contains("count"), "stderr: {stderr}");
+    assert!(stderr.contains("abc"), "stderr: {stderr}");
+}

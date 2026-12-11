@@ -44,15 +44,15 @@ deploy(env: str, version = "latest") {
 
 - Named parameters become `local` shell variables inside the function. All standard bash variable features (`${var:-default}`, single-quote protection, etc.) work as expected.
 - Parameters are positional; the order in the signature matches CLI arguments.
-- Defaults make parameters optional. When forwarding an optional string parameter that may contain spaces, use `${name:+"$name"}` so empty values are omitted without splitting non-empty values.
+- Required parameters (without a default or `...`) are validated before execution and exit with code `2` if missing. Defaults make parameters optional. When forwarding an optional string parameter that may contain spaces, use `${name:+"$name"}` so empty values are omitted without splitting non-empty values.
 - A rest parameter captures the remaining arguments:
   ```bash
   echo_all(...args) echo "Args: ${args[*]}"
   ```
   - In Bash (default on Unix / `# @shell bash`), `...args` is bound as a Bash array (`local -a args=("$@")`). Use `"${args[@]}"` to forward separate arguments safely with spaces and globs intact, or `"${args[*]}"` to join into one string (bare `"$args"` expands only to element `0`).
   - In POSIX `sh` (`# @shell sh`), `...args` is a space-joined string (`$*`); use `"$@"` to forward the variadic tail with original token boundaries preserved across shells—for example, `cargo test --package run "$@"`.
-- Type annotations are optional: `param: type`. Supported types: `str`/`string`, `int`/`integer`, `float`/`number`, `bool`/`boolean`, `object`/`obj`/`dict`. Types drive MCP schema generation and, in polyglot functions, automatic value conversion.
-- Annotations and defaults combine: `limit: int = 15`. An untyped default that is an integer (`limit = 15`) or `true`/`false` is advertised to MCP as `integer`/`boolean`, but its runtime value stays a string. Add an annotation if a polyglot function needs a real number or boolean.
+- Type annotations are optional: `param: type`. Supported types: `str`/`string`, `int`/`integer`, `float`/`number`, `bool`/`boolean`, `object`/`obj`/`dict`. Annotated types are validated before execution in both shell and polyglot functions (exiting with code `2` on invalid input) and also drive MCP schema generation and polyglot value conversion. Accepted CLI formats: `int` (base-10 `i64`), `float` (finite `f64`), `bool` (`true`/`false`/`1`/`0`/`yes`/`no`, case-insensitive), `object` (JSON object `{...}`), `str` (any string). See [Arguments](./arguments.md#types-in-signatures).
+- Annotations and defaults combine: `limit: int = 15`. An untyped default that is an integer (`limit = 15`) or `true`/`false` is advertised to MCP as `integer`/`boolean`, but its runtime type stays `str`. Add an annotation if you want pre-execution numeric/boolean validation or polyglot conversion.
 - You can still reference legacy positional tokens (`$1`, `$2`) alongside named params.
 - Named parameters work in polyglot functions too (Python, Node.js, Ruby). `run` auto-injects variables so you can use `name` directly instead of `sys.argv[1]`. See [Polyglot commands](./polyglot-commands.md).
 

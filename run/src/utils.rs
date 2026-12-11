@@ -14,6 +14,46 @@ pub fn arg_type_to_json_type(arg_type: &ArgType) -> &'static str {
     }
 }
 
+/// Validate a string argument value against a declared [`ArgType`].
+///
+/// # Errors
+///
+/// Returns `Err(expected_description)` describing the expected format when `value`
+/// does not match `arg_type`.
+pub fn validate_param_value(arg_type: &ArgType, value: &str) -> Result<(), &'static str> {
+    match arg_type {
+        ArgType::String => Ok(()),
+        ArgType::Integer => value
+            .parse::<i64>()
+            .map(|_| ())
+            .map_err(|_| "an integer (e.g. 42, -1)"),
+        ArgType::Float => {
+            if value.parse::<f64>().is_ok_and(f64::is_finite) {
+                Ok(())
+            } else {
+                Err("a finite number (e.g. 3.14, 42)")
+            }
+        }
+        ArgType::Boolean => {
+            if matches!(
+                value.to_ascii_lowercase().as_str(),
+                "true" | "false" | "1" | "0" | "yes" | "no"
+            ) {
+                Ok(())
+            } else {
+                Err("a boolean (true, false, 1, 0, yes, no)")
+            }
+        }
+        ArgType::Object => {
+            if serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v.is_object()) {
+                Ok(())
+            } else {
+                Err("a JSON object (e.g. '{\"key\":\"value\"}')")
+            }
+        }
+    }
+}
+
 /// Check if function attributes match the current platform
 ///
 /// Returns `true` if:
@@ -293,5 +333,71 @@ mod tests {
         let lines = vec!["cat <<A", "a", "A", "cat <<B", "b", "B"];
         let mask = build_heredoc_mask(&lines);
         assert_eq!(mask, vec![false, true, true, false, true, true]);
+    }
+
+    // --- param type validation ---
+
+    #[test]
+    fn test_validate_param_value_string() {
+        assert!(validate_param_value(&ArgType::String, "").is_ok());
+        assert!(validate_param_value(&ArgType::String, "hello world").is_ok());
+    }
+
+    #[test]
+    fn test_validate_param_value_integer() {
+        assert!(validate_param_value(&ArgType::Integer, "0").is_ok());
+        assert!(validate_param_value(&ArgType::Integer, "500").is_ok());
+        assert!(validate_param_value(&ArgType::Integer, "-42").is_ok());
+
+        assert!(validate_param_value(&ArgType::Integer, "abc").is_err());
+        assert!(validate_param_value(&ArgType::Integer, "3.14").is_err());
+        assert!(validate_param_value(&ArgType::Integer, "").is_err());
+        assert!(validate_param_value(&ArgType::Integer, " 42").is_err());
+    }
+
+    #[test]
+    fn test_validate_param_value_float() {
+        assert!(validate_param_value(&ArgType::Float, "3.14").is_ok());
+        assert!(validate_param_value(&ArgType::Float, "-0.5").is_ok());
+        assert!(validate_param_value(&ArgType::Float, "42").is_ok());
+        assert!(validate_param_value(&ArgType::Float, "1e5").is_ok());
+
+        assert!(validate_param_value(&ArgType::Float, "abc").is_err());
+        assert!(validate_param_value(&ArgType::Float, "NaN").is_err());
+        assert!(validate_param_value(&ArgType::Float, "inf").is_err());
+        assert!(validate_param_value(&ArgType::Float, "-infinity").is_err());
+        assert!(validate_param_value(&ArgType::Float, "").is_err());
+    }
+
+    #[test]
+    fn test_validate_param_value_boolean() {
+        for v in ["true", "FALSE", "1", "0", "Yes", "no"] {
+            assert!(
+                validate_param_value(&ArgType::Boolean, v).is_ok(),
+                "expected {v} to be valid bool"
+            );
+        }
+
+        for v in ["maybe", "2", "", "on", "off", "true "] {
+            assert!(
+                validate_param_value(&ArgType::Boolean, v).is_err(),
+                "expected {v} to be invalid bool"
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_param_value_object() {
+        assert!(validate_param_value(&ArgType::Object, "{}").is_ok());
+        assert!(validate_param_value(&ArgType::Object, r#"{"a": 1, "b": "x"}"#).is_ok());
+
+        for v in [
+            "", "abc", "{bad", "[1, 2]", "123", r#""str""#, "true", "null",
+        ] {
+            assert!(
+                validate_param_value(&ArgType::Object, v).is_err(),
+                "expected {v} to be invalid object"
+            );
+        }
     }
 }

@@ -460,3 +460,242 @@ show_sh(prefix, ...args) {
     assert!(stdout.contains("prefix=p flat=a b c"), "stdout: {stdout}");
     assert!(stdout.contains("[a b]\n[c]"), "stdout: {stdout}");
 }
+
+#[test]
+fn test_typed_param_validation_shell_valid() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("body_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+show_simple(label: str, count: int) echo "simple:$label:$count"
+
+check_types(label: str, count: int, ratio: float, flag: bool, cfg: object) {{
+    touch "{}"
+    echo "ok:$label:$count:$ratio:$flag:$cfg"
+}}
+"#,
+            marker.display()
+        ),
+    );
+
+    // Valid simple and block invocations (including empty str, negative int, scientific float, Yes bool, JSON object)
+    let ok_simple = Command::new(&binary)
+        .args(["show_simple", "", "-42"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        ok_simple.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_simple.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok_simple.stdout).contains("simple::-42"));
+
+    let ok_block = Command::new(&binary)
+        .args(["check_types", "hi", "500", "3.14", "Yes", r#"{"a":1}"#])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        ok_block.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_block.stderr)
+    );
+    assert!(marker.exists());
+}
+
+#[test]
+fn test_typed_param_validation_shell_invalid() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("body_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+show_simple(label: str, count: int) echo "simple:$label:$count"
+
+check_types(label: str, count: int, ratio: float, flag: bool, cfg: object) {{
+    touch "{}"
+    echo "ok:$label:$count:$ratio:$flag:$cfg"
+}}
+"#,
+            marker.display()
+        ),
+    );
+
+    // Invalid invocations must NOT execute body and must exit with code 2
+    let cases = [
+        (
+            ["check_types", "hi", "abc", "1.0", "true", "{}"],
+            "count",
+            "abc",
+            "integer",
+        ),
+        (
+            ["check_types", "hi", "3.14", "1.0", "true", "{}"],
+            "count",
+            "3.14",
+            "integer",
+        ),
+        (
+            ["check_types", "hi", "1", "NaN", "true", "{}"],
+            "ratio",
+            "NaN",
+            "number",
+        ),
+        (
+            ["check_types", "hi", "1", "inf", "true", "{}"],
+            "ratio",
+            "inf",
+            "number",
+        ),
+        (
+            ["check_types", "hi", "1", "1.0", "maybe", "{}"],
+            "flag",
+            "maybe",
+            "boolean",
+        ),
+        (
+            ["check_types", "hi", "1", "1.0", "2", "{}"],
+            "flag",
+            "2",
+            "boolean",
+        ),
+        (
+            ["check_types", "hi", "1", "1.0", "false", "[1,2]"],
+            "cfg",
+            "[1,2]",
+            "JSON object",
+        ),
+        (
+            ["check_types", "hi", "1", "1.0", "false", "{bad"],
+            "cfg",
+            "{bad",
+            "JSON object",
+        ),
+    ];
+
+    for (args, param, bad_val, expected_hint) in cases {
+        let out = Command::new(&binary)
+            .args(args)
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        assert!(
+            !marker.exists(),
+            "body must not run for invalid args: {args:?}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("check_types"), "stderr: {stderr}");
+        assert!(stderr.contains(param), "stderr: {stderr}");
+        assert!(stderr.contains(bad_val), "stderr: {stderr}");
+        assert!(stderr.contains(expected_hint), "stderr: {stderr}");
+    }
+
+    // Invalid simple function fails cleanly before execution with exit 2
+    let bad_simple = Command::new(&binary)
+        .args(["show_simple", "x", "not_int"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(bad_simple.status.code(), Some(2));
+    let stderr_simple = String::from_utf8_lossy(&bad_simple.stderr);
+    assert!(
+        stderr_simple.contains("show_simple"),
+        "stderr: {stderr_simple}"
+    );
+    assert!(stderr_simple.contains("count"), "stderr: {stderr_simple}");
+    assert!(stderr_simple.contains("not_int"), "stderr: {stderr_simple}");
+}
+
+#[test]
+fn test_typed_param_omitted_optional_default_passes() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    create_runfile(
+        temp_dir.path(),
+        r#"
+q(min: int = 500) echo "min=$min"
+"#,
+    );
+
+    let out = Command::new(&binary)
+        .arg("q")
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("min=500"));
+}
+
+#[test]
+fn test_missing_required_cli_args_exits_2_without_executing_body_or_deps() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let dep_marker = temp_dir.path().join("dep.marker");
+    let body_marker = temp_dir.path().join("body.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+prep() {{
+    touch "{}"
+    echo "prep"
+}}
+
+# @depends prep
+deploy(env: str, region: str, tag = "latest") {{
+    touch "{}"
+    echo "deploy $env $region $tag"
+}}
+"#,
+            dep_marker.display(),
+            body_marker.display()
+        ),
+    );
+
+    let missing_all_out = Command::new(&binary)
+        .arg("deploy")
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(missing_all_out.status.code(), Some(2));
+    assert!(
+        !dep_marker.exists(),
+        "dep must not run when required args are missing"
+    );
+    assert!(
+        !body_marker.exists(),
+        "body must not run when required args are missing"
+    );
+    let stderr_all = String::from_utf8_lossy(&missing_all_out.stderr);
+    assert!(stderr_all.contains("deploy"), "stderr: {stderr_all}");
+    assert!(stderr_all.contains("env, region"), "stderr: {stderr_all}");
+
+    let partial_out = Command::new(&binary)
+        .args(["deploy", "prod"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(partial_out.status.code(), Some(2));
+    assert!(!dep_marker.exists());
+    assert!(!body_marker.exists());
+    let stderr_partial = String::from_utf8_lossy(&partial_out.stderr);
+    assert!(
+        stderr_partial.contains("region"),
+        "stderr: {stderr_partial}"
+    );
+}

@@ -431,7 +431,7 @@ fn build_node_arg_preamble(params: &[crate::ast::Parameter]) -> String {
                     param.name
                 ),
                 crate::ast::ArgType::Boolean => format!(
-                    "const {} = process.argv.length > {idx} ? !['false', '0', ''].includes(process.argv[{idx}].toLowerCase()) : {default_literal};",
+                    "const {} = process.argv.length > {idx} ? !['false', '0', 'no', ''].includes(process.argv[{idx}].toLowerCase()) : {default_literal};",
                     param.name
                 ),
                 crate::ast::ArgType::Object => format!(
@@ -482,7 +482,7 @@ fn build_ruby_arg_preamble(params: &[crate::ast::Parameter]) -> String {
                     param.name
                 ),
                 crate::ast::ArgType::Boolean => format!(
-                    "{} = ARGV.length > {i} ? !['false', '0', ''].include?(ARGV[{i}].downcase) : {default_literal}",
+                    "{} = ARGV.length > {i} ? !['false', '0', 'no', ''].include?(ARGV[{i}].downcase) : {default_literal}",
                     param.name
                 ),
                 crate::ast::ArgType::Object => format!(
@@ -582,7 +582,7 @@ fn convert_node_value(expr: &str, arg_type: &crate::ast::ArgType) -> String {
         crate::ast::ArgType::Integer => format!("parseInt({expr}, 10)"),
         crate::ast::ArgType::Float => format!("parseFloat({expr})"),
         crate::ast::ArgType::Boolean => {
-            format!("!['false', '0', ''].includes({expr}.toLowerCase())")
+            format!("!['false', '0', 'no', ''].includes({expr}.toLowerCase())")
         }
         crate::ast::ArgType::Object => format!("JSON.parse({expr})"),
         crate::ast::ArgType::String => expr.to_string(),
@@ -594,7 +594,7 @@ fn convert_node_list(expr: &str, arg_type: &crate::ast::ArgType) -> String {
         crate::ast::ArgType::Integer => format!("{expr}.map(x => parseInt(x, 10))"),
         crate::ast::ArgType::Float => format!("{expr}.map(x => parseFloat(x))"),
         crate::ast::ArgType::Boolean => {
-            format!("{expr}.map(x => !['false', '0', ''].includes(x.toLowerCase()))")
+            format!("{expr}.map(x => !['false', '0', 'no', ''].includes(x.toLowerCase()))")
         }
         crate::ast::ArgType::Object => format!("{expr}.map(x => JSON.parse(x))"),
         crate::ast::ArgType::String => expr.to_string(),
@@ -630,7 +630,7 @@ fn convert_ruby_value(expr: &str, arg_type: &crate::ast::ArgType) -> String {
         crate::ast::ArgType::Integer => format!("{expr}.to_i"),
         crate::ast::ArgType::Float => format!("{expr}.to_f"),
         crate::ast::ArgType::Boolean => {
-            format!("!['false', '0', ''].include?({expr}.downcase)")
+            format!("!['false', '0', 'no', ''].include?({expr}.downcase)")
         }
         crate::ast::ArgType::Object => format!("JSON.parse({expr})"),
         crate::ast::ArgType::String => expr.to_string(),
@@ -642,7 +642,7 @@ fn convert_ruby_list(expr: &str, arg_type: &crate::ast::ArgType) -> String {
         crate::ast::ArgType::Integer => format!("{expr}.map(&:to_i)"),
         crate::ast::ArgType::Float => format!("{expr}.map(&:to_f)"),
         crate::ast::ArgType::Boolean => {
-            format!("{expr}.map {{ |x| !['false', '0', ''].include?(x.downcase) }}")
+            format!("{expr}.map {{ |x| !['false', '0', 'no', ''].include?(x.downcase) }}")
         }
         crate::ast::ArgType::Object => {
             format!("{expr}.map {{ |x| JSON.parse(x) }}")
@@ -1419,7 +1419,7 @@ mod tests {
             Some("false"),
         )];
         let result = build_polyglot_arg_preamble(&params, &TranspilerInterpreter::Node);
-        assert!(result.contains("const verbose = process.argv.length > 1 ? !['false', '0', ''].includes(process.argv[1].toLowerCase()) : false;"));
+        assert!(result.contains("const verbose = process.argv.length > 1 ? !['false', '0', 'no', ''].includes(process.argv[1].toLowerCase()) : false;"));
     }
 
     // --- Float type tests ---

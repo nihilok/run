@@ -1506,3 +1506,96 @@ clone() {
         assert!(text.contains(needle), "expected {needle} in {text}");
     }
 }
+
+#[test]
+fn test_mcp_tools_call_rejects_type_mismatch_and_runs_valid_typed_calls() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let marker = temp_dir.path().join("typed_executed.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+# @desc Typed tool with optional params
+check(count: int = 10, ratio: float = 1.5, flag: bool = true, cfg: object = "{{}}") {{
+    touch "{}"
+    echo "$count:$ratio:$flag:$cfg"
+}}
+"#,
+            marker.display()
+        ),
+    );
+
+    let invalid_responses = run_mcp_session(
+        &binary,
+        temp_dir.path(),
+        &[
+            mcp_call(1, "check", &serde_json::json!({ "count": "abc" })),
+            mcp_call(2, "check", &serde_json::json!({ "count": 1.5 })),
+            mcp_call(3, "check", &serde_json::json!({ "ratio": "bad" })),
+            mcp_call(4, "check", &serde_json::json!({ "flag": "yes" })),
+            mcp_call(5, "check", &serde_json::json!({ "cfg": [1, 2] })),
+        ],
+    );
+
+    assert!(
+        !marker.exists(),
+        "tool body must not execute on MCP type mismatch"
+    );
+    assert_eq!(invalid_responses.len(), 5);
+    for (id, param) in [
+        (1, "count"),
+        (2, "count"),
+        (3, "ratio"),
+        (4, "flag"),
+        (5, "cfg"),
+    ] {
+        let resp = invalid_responses
+            .iter()
+            .find(|r| r["id"] == id)
+            .expect("response by id");
+        assert_eq!(resp["error"]["code"], -32602, "resp: {resp}");
+        let msg = resp["error"]["message"].as_str().expect("error message");
+        assert!(msg.contains(param), "resp: {resp}");
+    }
+
+    let valid_responses = run_mcp_session(
+        &binary,
+        temp_dir.path(),
+        &[
+            mcp_call(
+                1,
+                "check",
+                &serde_json::json!({ "count": null, "flag": false }),
+            ),
+            mcp_call(
+                2,
+                "check",
+                &serde_json::json!({ "count": 7, "ratio": 2.5, "flag": true, "cfg": { "a": 1 } }),
+            ),
+        ],
+    );
+    assert!(marker.exists());
+    assert_eq!(valid_responses.len(), 2);
+
+    let r1 = valid_responses.iter().find(|r| r["id"] == 1).unwrap();
+    assert_eq!(r1["result"]["isError"], false, "resp: {r1}");
+    assert!(
+        r1["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("10:1.5:false:{}"),
+        "resp: {r1}"
+    );
+
+    let r2 = valid_responses.iter().find(|r| r["id"] == 2).unwrap();
+    assert_eq!(r2["result"]["isError"], false, "resp: {r2}");
+    assert!(
+        r2["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(r#"7:2.5:true:{"a":1}"#),
+        "resp: {r2}"
+    );
+}
