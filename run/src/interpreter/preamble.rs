@@ -261,16 +261,22 @@ pub(super) fn build_function_preamble(
 
 /// Build `local` declarations for shell function parameters.
 ///
-/// For a function `deploy(env, version = "latest", ...args)` called with N args:
+/// For a Bash function `deploy(env, version = "latest", ...args)` called with N args:
 /// ```bash
 /// local env="$1"
 /// local version="${2:-latest}"
-/// shift 2
-/// local args=("$@")
+/// if [ $# -ge 2 ]; then shift 2; else shift $#; fi
+/// local -a args=("$@")
 /// ```
 ///
+/// For POSIX `sh`, `...args` falls back to scalar `local args="$*"` since POSIX `sh`
+/// does not support arrays (callers can still use `"$@"` for token-safe forwarding).
+///
 /// Returns empty string if params is empty (backward compat: `$1`/`$@` still work natively).
-pub(super) fn build_shell_param_locals(params: &[crate::ast::Parameter]) -> String {
+pub(super) fn build_shell_param_locals(
+    params: &[crate::ast::Parameter],
+    interpreter: &TranspilerInterpreter,
+) -> String {
     if params.is_empty() {
         return String::new();
     }
@@ -280,11 +286,18 @@ pub(super) fn build_shell_param_locals(params: &[crate::ast::Parameter]) -> Stri
 
     for (i, param) in params.iter().enumerate() {
         if param.is_rest {
-            // Rest param: shift past regular params, then capture remaining args
+            // Rest param: shift past regular params (guarded so omitted optional
+            // params do not fail under set -e), then capture remaining args.
             if positional_count > 0 {
-                lines.push(format!("shift {positional_count}"));
+                lines.push(format!(
+                    "if [ $# -ge {positional_count} ]; then shift {positional_count}; else shift $#; fi"
+                ));
             }
-            lines.push(format!("local {}=\"$*\"", param.name));
+            if matches!(interpreter, TranspilerInterpreter::Bash) {
+                lines.push(format!("local -a {}=(\"$@\")", param.name));
+            } else {
+                lines.push(format!("local {}=\"$*\"", param.name));
+            }
         } else {
             positional_count = i + 1;
             if let Some(default) = &param.default_value {
@@ -1152,20 +1165,23 @@ mod tests {
 
     #[test]
     fn test_shell_param_locals_empty() {
-        assert_eq!(build_shell_param_locals(&[]), "");
+        assert_eq!(
+            build_shell_param_locals(&[], &TranspilerInterpreter::Bash),
+            ""
+        );
     }
 
     #[test]
     fn test_shell_param_locals_required_param() {
         let params = vec![make_param("name", None, false)];
-        let result = build_shell_param_locals(&params);
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
         assert_eq!(result, "local name=\"$1\"");
     }
 
     #[test]
     fn test_shell_param_locals_with_default() {
         let params = vec![make_param("version", Some("latest"), false)];
-        let result = build_shell_param_locals(&params);
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
         assert_eq!(result, "local version=\"${1:-latest}\"");
     }
 
@@ -1175,31 +1191,68 @@ mod tests {
             make_param("env", None, false),
             make_param("version", Some("latest"), false),
         ];
-        let result = build_shell_param_locals(&params);
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
         assert_eq!(result, "local env=\"$1\"\nlocal version=\"${2:-latest}\"");
     }
 
     #[test]
-    fn test_shell_param_locals_rest_param() {
+    fn test_shell_param_locals_rest_param_bash() {
         let params = vec![
             make_param("name", None, false),
             make_param("args", None, true),
         ];
-        let result = build_shell_param_locals(&params);
-        assert_eq!(result, "local name=\"$1\"\nshift 1\nlocal args=\"$*\"");
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
+        assert_eq!(
+            result,
+            "local name=\"$1\"\nif [ $# -ge 1 ]; then shift 1; else shift $#; fi\nlocal -a args=(\"$@\")"
+        );
     }
 
     #[test]
-    fn test_shell_param_locals_rest_only() {
+    fn test_shell_param_locals_rest_param_sh() {
+        let params = vec![
+            make_param("name", None, false),
+            make_param("args", None, true),
+        ];
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Sh);
+        assert_eq!(
+            result,
+            "local name=\"$1\"\nif [ $# -ge 1 ]; then shift 1; else shift $#; fi\nlocal args=\"$*\""
+        );
+    }
+
+    #[test]
+    fn test_shell_param_locals_rest_only_bash() {
         let params = vec![make_param("args", None, true)];
-        let result = build_shell_param_locals(&params);
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
+        assert_eq!(result, "local -a args=(\"$@\")");
+    }
+
+    #[test]
+    fn test_shell_param_locals_rest_only_sh() {
+        let params = vec![make_param("args", None, true)];
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Sh);
         assert_eq!(result, "local args=\"$*\"");
+    }
+
+    #[test]
+    fn test_shell_param_locals_optional_leading_before_rest() {
+        let params = vec![
+            make_param("env", None, false),
+            make_param("version", Some("latest"), false),
+            make_param("flags", None, true),
+        ];
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
+        assert_eq!(
+            result,
+            "local env=\"$1\"\nlocal version=\"${2:-latest}\"\nif [ $# -ge 2 ]; then shift 2; else shift $#; fi\nlocal -a flags=(\"$@\")"
+        );
     }
 
     #[test]
     fn test_shell_param_locals_escapes_default() {
         let params = vec![make_param("msg", Some("hello \"world\""), false)];
-        let result = build_shell_param_locals(&params);
+        let result = build_shell_param_locals(&params, &TranspilerInterpreter::Bash);
         assert!(result.contains("hello \\\"world\\\""));
     }
 

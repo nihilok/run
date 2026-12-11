@@ -2,7 +2,7 @@
 key: T00003
 kind: task
 title: "Shell: bind variadic ...name params as bash arrays and document safe quoting"
-status: ready
+status: done
 depends_on: []
 covers: []
 touches:
@@ -11,6 +11,7 @@ touches:
   - "run/docs/arguments.md"
   - "run/docs/runfile-syntax.md"
   - "run/tests/function_signature.rs"
+  - "run/tests/mcp_server_test.rs"
 test_commands:
   - "cargo test --workspace"
   - "cargo clippy --workspace --all-targets"
@@ -29,14 +30,14 @@ Intended to be implemented independently of `T00004` and `T00005`.
 
 ## Acceptance criteria
 
-- [ ] In Bash functions (default Unix shell and `# @shell bash`), `build_shell_param_locals` binds `...name` as a Bash array (`local -a {name}=("$@")`), so `run t "a b" c` preserves exact token boundaries for `"${targets[@]}"` (`[a b]`, `[c]`) and does not expand glob characters (`"*.rs"`).
-- [ ] In Bash functions with leading parameters before `...name` (including optional leading parameters with defaults), shifting past the leading parameters leaves `"$@"` and `"${name[@]}"` containing only the variadic tail and does not fail under `set -eo pipefail` when fewer arguments than `positional_count` are supplied (e.g., `if [ $# -ge N ]; then shift N; else shift $#; fi`).
-- [ ] In POSIX `sh` functions (`# @shell sh`), `build_shell_param_locals` avoids Bash-only array syntax so scripts remain POSIX-valid (keeping scalar `local {name}="$*"` and leaving `"$@"` intact for token-safe forwarding).
-- [ ] Empty variadic invocations (0 rest args) bind an empty array in Bash without triggering errors under `set -eo pipefail` or `set -u` patterns where applicable.
-- [ ] `run/docs/arguments.md` and `run/docs/runfile-syntax.md` document:
+- [x] In Bash functions (default Unix shell and `# @shell bash`), `build_shell_param_locals` binds `...name` as a Bash array (`local -a {name}=("$@")`), so `run t "a b" c` preserves exact token boundaries for `"${targets[@]}"` (`[a b]`, `[c]`) and does not expand glob characters (`"*.rs"`).
+- [x] In Bash functions with leading parameters before `...name` (including optional leading parameters with defaults), shifting past the leading parameters leaves `"$@"` and `"${name[@]}"` containing only the variadic tail and does not fail under `set -eo pipefail` when fewer arguments than `positional_count` are supplied (e.g., `if [ $# -ge N ]; then shift N; else shift $#; fi`).
+- [x] In POSIX `sh` functions (`# @shell sh`), `build_shell_param_locals` avoids Bash-only array syntax so scripts remain POSIX-valid (keeping scalar `local {name}="$*"` and leaving `"$@"` intact for token-safe forwarding).
+- [x] Empty variadic invocations (0 rest args) bind an empty array in Bash without triggering errors under `set -eo pipefail` or `set -u` patterns where applicable.
+- [x] `run/docs/arguments.md` and `run/docs/runfile-syntax.md` document:
   - Bash array binding for `...name` (`"${args[@]}"`), the POSIX `sh` scalar fallback, and using `"$@"` to forward the variadic tail safely across shells.
   - Forwarding optional string parameters that may contain spaces using `${name:+"$name"}`.
-- [ ] Unit tests in `run/src/interpreter/preamble.rs` and integration tests in `run/tests/function_signature.rs` cover variadic arguments containing spaces and globs, empty variadic args, leading required/optional params + `...rest`, and `@shell sh` compatibility (updating existing Bash `$args` rest tests to `"${args[*]}"` / `"${args[@]}"` where appropriate); `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass cleanly.
+- [x] Unit tests in `run/src/interpreter/preamble.rs` and integration tests in `run/tests/function_signature.rs` cover variadic arguments containing spaces and globs, empty variadic args, leading required/optional params + `...rest`, and `@shell sh` compatibility (updating existing Bash `$args` rest tests to `"${args[*]}"` / `"${args[@]}"` where appropriate); `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass cleanly.
 
 ## Decisions log
 
@@ -59,4 +60,8 @@ Intended to be implemented independently of `T00004` and `T00005`.
 
 ## Verification
 
-- Pending implementation.
+- `cargo fmt --all -- --check`: PASS (exit 0).
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS (exit 0, 0 warnings).
+- `cargo test --workspace`: PASS (exit 0; 652 passed, 0 failed, 0 ignored — 386 unit tests in `run`, 266 integration tests across 14 integration suites including 14 in `function_signature` and 24 in `mcp_server_test`).
+- Independent subagent diff audit (`research`): all 6 acceptance criteria graded `MET` with 0 HIGH/MEDIUM defects.
+- Touched files: `run/src/interpreter/preamble.rs`, `run/src/interpreter/mod.rs`, `run/docs/arguments.md`, `run/docs/runfile-syntax.md`, `run/tests/function_signature.rs`, `run/tests/mcp_server_test.rs`.

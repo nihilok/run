@@ -811,7 +811,7 @@ impl Interpreter {
         // For shell functions with named params, use local variable assignment
         // instead of textual substitution — lets bash handle expansion natively
         let param_locals = if is_shell {
-            preamble::build_shell_param_locals(params)
+            preamble::build_shell_param_locals(params, &target_interpreter)
         } else {
             String::new()
         };
@@ -993,7 +993,7 @@ impl Interpreter {
         );
 
         // For shell functions with named params, use local variable assignment
-        let param_locals = preamble::build_shell_param_locals(params);
+        let param_locals = preamble::build_shell_param_locals(params, &target_interpreter);
 
         // Combine preambles and body — always wrap for shell (polyglot returns early above)
         let errexit = execution::errexit_prefix(&target_interpreter, attributes);

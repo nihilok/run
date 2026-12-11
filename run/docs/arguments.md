@@ -22,11 +22,30 @@
 - Default values may be quoted; the target shell expands them.
 
 ## Rest parameters
-Capture any remaining arguments into one variable:
+Capture any remaining arguments with `...name`:
 ```bash
-echo_all(...args) echo "Args: $args"
+echo_all(...args) echo "Args: ${args[*]}"
 # run echo_all foo bar -> Args: foo bar
 ```
+
+- **In Bash (default on Unix / `# @shell bash`):** `...args` is bound as a Bash array (`local -a args=("$@")`).
+  - Use `"${args[@]}"` to forward or iterate over elements while preserving spaces and preventing glob expansion:
+    ```bash
+    # @shell bash
+    t(...targets) {
+        printf '[%s]\n' "${targets[@]}"
+    }
+    # run t "a b" "*.rs" -> [a b] and [*.rs]
+    ```
+  - Use `"${args[*]}"` when you want all elements joined into a single string (using bare `"$args"` on a Bash array only expands the first element).
+- **In POSIX `sh` (`# @shell sh`):** `...args` falls back to a space-joined string (`$*`) because POSIX `sh` does not support arrays. Prefer `"$@"` when forwarding the variadic tail in `# @shell sh` (or in cross-shell snippets) so token boundaries and globs stay intact:
+  ```bash
+  # @shell sh
+  wrap(cmd, ...args) {
+      "$cmd" "$@"
+  }
+  ```
+  (Because `run` shifts past leading named parameters before running the body, `"$@"` contains only the variadic tail.)
 
 ## Polyglot parameter mapping
 Named parameters also work in Python, Node.js, and Ruby functions. `run` auto-generates variable declarations so you can use parameter names directly:
@@ -53,6 +72,13 @@ Signature type hints take precedence over any type keyword in a matching `@arg` 
 Arguments are passed as plain CLI tokens. Quote values containing spaces or shell-sensitive characters:
 ```bash
 run deploy "staging us-east" "v1.2.3"
+```
+
+When forwarding an optional string parameter (for example `filter = ""`) to another command, bare `"$filter"` passes an empty `""` argument when omitted, while unquoted `$filter` word-splits values with spaces. Use standard shell alternate-value expansion `${name:+"$name"}` to pass the argument only when non-empty while keeping spaces intact:
+```bash
+search(pattern, filter = "") {
+    rg ${filter:+"$filter"} "$pattern"
+}
 ```
 
 See [Variables](./variables.md) for environment handling and variable resolution.

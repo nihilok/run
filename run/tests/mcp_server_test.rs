@@ -1433,7 +1433,7 @@ deploy_block(env: str, version = "latest") {
 
 # @desc Rest args
 run_many(prefix: str, ...items) {
-    echo "rest:$prefix:$items"
+    echo "rest:$prefix:${items[*]}"
 }
 
 # @desc Legacy optional arg
