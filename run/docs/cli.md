@@ -26,6 +26,12 @@ Most commands follow `run <function> [args...]`. The CLI also offers discovery, 
 - `json`: emit structured results when a function returns them (falls back to streamed output otherwise).
 - `markdown`: format structured results for MCP/AI-friendly rendering.
 
+## Exit codes
+- When a shell or polyglot function (or a `@depends` dependency, sequentially or with `--parallel`) exits with a non-zero exit code `N`, `run` exits with that exact code `N` in `stream`, `json`, and `markdown` modes (emitting structured output before exiting when `-o json` or `-o markdown` is active).
+- In `stream` mode, child non-zero exit codes propagate cleanly without an extra `run` error wrapper line on stderr.
+- Signal-terminated subprocesses map to `128 + signal` on Unix (or `1` if no signal number is available).
+- `run`-level argument validation failures (missing required arguments, invalid typed values, or extra positional arguments on fixed-arity functions) exit with code `2` and an error message on stderr; other `run`-level failures (missing Runfile, parse errors, unknown function, invalid `@cd`) exit with code `1`.
+
 ## Completions
 ```bash
 run --install-completion       # detects shell

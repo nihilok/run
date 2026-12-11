@@ -699,3 +699,156 @@ deploy(env: str, region: str, tag = "latest") {{
         "stderr: {stderr_partial}"
     );
 }
+
+#[test]
+fn test_extra_positional_args_rejected_without_rest() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+    let dep_marker = temp_dir.path().join("dep.marker");
+    let body_marker = temp_dir.path().join("body.marker");
+
+    create_runfile(
+        temp_dir.path(),
+        &format!(
+            r#"
+prep() touch "{}"
+
+# @depends prep
+fixed(a, b = "x") {{
+    touch "{}"
+    echo "fixed:$a:$b"
+}}
+
+simple_fixed(a) echo "simple:$a"
+"#,
+            dep_marker.display(),
+            body_marker.display()
+        ),
+    );
+
+    let out = Command::new(&binary)
+        .args(["fixed", "1", "2", "3"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!dep_marker.exists(), "dep must not run on extra args");
+    assert!(!body_marker.exists(), "body must not run on extra args");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("fixed"), "stderr: {stderr}");
+    assert!(stderr.contains('2'), "stderr: {stderr}");
+    assert!(stderr.contains('3'), "stderr: {stderr}");
+
+    let simple_out = Command::new(&binary)
+        .args(["simple_fixed", "one", "two"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(simple_out.status.code(), Some(2));
+    let simple_stderr = String::from_utf8_lossy(&simple_out.stderr);
+    assert!(
+        simple_stderr.contains("simple_fixed"),
+        "stderr: {simple_stderr}"
+    );
+}
+
+#[test]
+fn test_rest_param_accepts_extra_positional_args() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    create_runfile(
+        temp_dir.path(),
+        r#"
+# @shell bash
+variadic(head, ...tail) {
+    echo "head=$head tail_count=${#tail[@]}"
+    printf '[%s]\n' "${tail[@]}"
+}
+"#,
+    );
+
+    let out = Command::new(&binary)
+        .args(["variadic", "first", "a", "b", "c", "d"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("head=first tail_count=4"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("[a]\n[b]\n[c]\n[d]"), "stdout: {stdout}");
+}
+
+#[test]
+fn test_parameterless_function_forwards_dollar_hash_and_at() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    create_runfile(
+        temp_dir.path(),
+        r#"
+inspect_args() {
+    echo "count=$#"
+    for item in "$@"; do
+        printf 'item:[%s]\n' "$item"
+    done
+    if [ $# -gt 0 ]; then
+        shift
+        echo "after=$# next=$1"
+    fi
+}
+
+simple_count() echo "simple_count=$# first=$1"
+"#,
+    );
+
+    let out_empty = Command::new(&binary)
+        .arg("inspect_args")
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(out_empty.status.success());
+    let stdout_empty = String::from_utf8_lossy(&out_empty.stdout);
+    assert!(stdout_empty.contains("count=0"), "stdout: {stdout_empty}");
+    assert!(!stdout_empty.contains("item:["), "stdout: {stdout_empty}");
+
+    let out_args = Command::new(&binary)
+        .args(["inspect_args", "alpha beta", "gamma", "$literal"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(
+        out_args.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_args.stderr)
+    );
+    let stdout_args = String::from_utf8_lossy(&out_args.stdout);
+    assert!(stdout_args.contains("count=3"), "stdout: {stdout_args}");
+    assert!(
+        stdout_args.contains("item:[alpha beta]\nitem:[gamma]\nitem:[$literal]"),
+        "stdout: {stdout_args}"
+    );
+    assert!(
+        stdout_args.contains("after=2 next=gamma"),
+        "stdout: {stdout_args}"
+    );
+
+    let simple_out = Command::new(&binary)
+        .args(["simple_count", "one", "two"])
+        .current_dir(temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert!(simple_out.status.success());
+    let simple_stdout = String::from_utf8_lossy(&simple_out.stdout);
+    assert!(
+        simple_stdout.contains("simple_count=2 first=one"),
+        "stdout: {simple_stdout}"
+    );
+}

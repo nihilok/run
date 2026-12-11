@@ -2,7 +2,7 @@
 key: T00005
 kind: task
 title: "Executor & Interpreter: propagate function exit codes and handle extra positional arguments"
-status: ready
+status: done
 depends_on: []
 covers: []
 touches:
@@ -39,15 +39,15 @@ Intended to be implemented independently of `T00003` and `T00004`.
 
 ## Acceptance criteria
 
-- [ ] When a shell or polyglot function body exits with a non-zero exit code `N` (e.g., `exit 2`, `return 3`, `exit 42`, Python `sys.exit(2)`), `run` exits with that exact exit code `N` in Stream, JSON, and Markdown output modes (while still printing structured JSON/Markdown output before exiting when `-o json`/`-o markdown` is used).
-- [ ] Polyglot functions in Stream mode (`execute_command_with_args`) propagate non-zero exit codes instead of returning `Ok(())` and exiting `0`.
-- [ ] Dependency failures (sequential and parallel `--parallel`) propagate the failing dependency's exit code rather than collapsing it to `1`.
-- [ ] Signal-terminated subprocesses (where `ExitStatus::code()` is `None`) map cleanly to a non-zero exit code (`128 + signal` on Unix via `ExitStatusExt::signal()`, or `1` fallback).
-- [ ] Calling a function that declares explicit named parameters without a `...rest` parameter with more positional arguments than declared (e.g. `f(a, b = "x")` called as `run f 1 2 3`) fails before executing the body with a clear usage error message on stderr (naming the function, expected max args, and received count) and exits with code `2`.
-- [ ] Calling a function with a `...rest` parameter accepts any number of extra positional arguments without error.
-- [ ] For parameterless functions (`f() { ... }`), positional CLI arguments are passed through to the shell (`"$@"`) so bodies inspecting `$#` or `"$@"` see the actual arguments (while preserving backward compatibility for legacy `f() echo $1` / `f() echo "$@"` functions).
-- [ ] Remove the unconditional `hint: exit code 2 typically indicates a syntax error in the function body` message from `run/src/interpreter/shell.rs`, and in Stream mode propagate child non-zero exit codes silently without printing an extra `error: <interp>: command failed (exit code N)` wrapper line on top of the function's own stderr (while keeping clear error messages for `run`-level errors such as function not found, parse errors, or invalid CLI arguments).
-- [ ] Unit and integration tests cover exact exit code propagation (`exit 2`, `exit 42`, `return 3`, polyglot Stream + Structured modes, dependency failures, clean stderr without syntax-error hint or wrapper line in Stream mode) and extra positional argument handling (named-param rejection, variadic acceptance, parameterless `$#`/`"$@"` forwarding, and legacy `$1` compat); `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass cleanly.
+- [x] When a shell or polyglot function body exits with a non-zero exit code `N` (e.g., `exit 2`, `return 3`, `exit 42`, Python `sys.exit(2)`), `run` exits with that exact exit code `N` in Stream, JSON, and Markdown output modes (while still printing structured JSON/Markdown output before exiting when `-o json`/`-o markdown` is used).
+- [x] Polyglot functions in Stream mode (`execute_command_with_args`) propagate non-zero exit codes instead of returning `Ok(())` and exiting `0`.
+- [x] Dependency failures (sequential and parallel `--parallel`) propagate the failing dependency's exit code rather than collapsing it to `1`.
+- [x] Signal-terminated subprocesses (where `ExitStatus::code()` is `None`) map cleanly to a non-zero exit code (`128 + signal` on Unix via `ExitStatusExt::signal()`, or `1` fallback).
+- [x] Calling a function that declares explicit named parameters without a `...rest` parameter with more positional arguments than declared (e.g. `f(a, b = "x")` called as `run f 1 2 3`) fails before executing the body with a clear usage error message on stderr (naming the function, expected max args, and received count) and exits with code `2`.
+- [x] Calling a function with a `...rest` parameter accepts any number of extra positional arguments without error.
+- [x] For parameterless functions (`f() { ... }`), positional CLI arguments are passed through to the shell (`"$@"`) so bodies inspecting `$#` or `"$@"` see the actual arguments (while preserving backward compatibility for legacy `f() echo $1` / `f() echo "$@"` functions).
+- [x] Remove the unconditional `hint: exit code 2 typically indicates a syntax error in the function body` message from `run/src/interpreter/shell.rs`, and in Stream mode propagate child non-zero exit codes silently without printing an extra `error: <interp>: command failed (exit code N)` wrapper line on top of the function's own stderr (while keeping clear error messages for `run`-level errors such as function not found, parse errors, or invalid CLI arguments).
+- [x] Unit and integration tests cover exact exit code propagation (`exit 2`, `exit 42`, `return 3`, polyglot Stream + Structured modes, dependency failures, clean stderr without syntax-error hint or wrapper line in Stream mode) and extra positional argument handling (named-param rejection, variadic acceptance, parameterless `$#`/`"$@"` forwarding, and legacy `$1` compat); `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass cleanly.
 
 ## Decisions log
 
@@ -69,4 +69,8 @@ Intended to be implemented independently of `T00003` and `T00004`.
 
 ## Verification
 
-- Pending implementation.
+- `cargo fmt --all -- --check`: exit `0`.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit `0`.
+- `cargo test --workspace`: exit `0` — 682 tests passed, 0 failed across unit (`run/src`: 399) and integration suites (`attributes`: 6, `basic_functions`: 28, `cd_attribute_test`: 7, `cli`: 17, `composition_test`: 23, `errexit_test`: 10, `function_signature`: 21, `integration_test`: 90, `mcp_server_test`: 25, `mcp_tool_schema_test`: 9, `parallel_dag_test`: 6, `polyglot`: 24, `source_test`: 11, `structured_output_test`: 6).
+- Independent read-only diff audit (`T00005 Diff Auditor`, conversation `7a5b5f74cd883333d01423afabdaf90c`): all functional ACs confirmed MET with zero HIGH or MEDIUM findings.
+- Touched files: `run/src/executor.rs`, `run/src/interpreter/mod.rs`, `run/src/interpreter/shell.rs`, `run/docs/arguments.md`, `run/docs/cli.md`, `run/tests/cli.rs`, `run/tests/function_signature.rs`, `run/tests/errexit_test.rs`, `run/tests/polyglot.rs`, and `docs/specs/tasks/T00005-propagate-exit-codes-and-extra-args.md`.

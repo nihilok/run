@@ -306,3 +306,50 @@ wrapper() {
         "Simple function wrapper should have set -e, got: {stdout}"
     );
 }
+
+#[test]
+fn test_errexit_preserves_failing_command_exit_code() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    let runfile = r#"
+fail_mid() {
+    (exit 23)
+    echo "should not reach"
+}
+
+fail_two_with_msg() {
+    sh -c 'echo "bad option" >&2; exit 2'
+    echo "should not reach"
+}
+"#;
+    create_runfile(temp_dir.path(), runfile);
+
+    let out_23 = Command::new(&binary)
+        .arg("fail_mid")
+        .current_dir(temp_dir.path())
+        .env("HOME", temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(out_23.status.code(), Some(23));
+    assert!(!String::from_utf8_lossy(&out_23.stdout).contains("should not reach"));
+    assert_eq!(String::from_utf8_lossy(&out_23.stderr).trim(), "");
+
+    let out_2 = Command::new(&binary)
+        .arg("fail_two_with_msg")
+        .current_dir(temp_dir.path())
+        .env("HOME", temp_dir.path())
+        .output()
+        .expect("Failed to execute command");
+    assert_eq!(out_2.status.code(), Some(2));
+    let stderr_2 = String::from_utf8_lossy(&out_2.stderr);
+    assert!(stderr_2.contains("bad option"), "stderr: {stderr_2}");
+    assert!(
+        !stderr_2.contains("syntax error in the function body"),
+        "unexpected exit-2 hint: {stderr_2}"
+    );
+    assert!(
+        !stderr_2.contains("command failed (exit code"),
+        "unexpected wrapper line: {stderr_2}"
+    );
+}

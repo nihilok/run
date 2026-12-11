@@ -5,6 +5,38 @@ use crate::transpiler::Interpreter as TranspilerInterpreter;
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Ensure a non-zero exit code stays in valid range and never wraps to `0` on Unix.
+pub(super) fn normalize_exit_code(code: i32) -> i32 {
+    if code <= 0 {
+        return 1;
+    }
+    #[cfg(unix)]
+    {
+        let masked = code & 0xff;
+        if masked == 0 { 1 } else { masked }
+    }
+    #[cfg(not(unix))]
+    {
+        code
+    }
+}
+
+/// Extract an exit code from a non-successful `ExitStatus`, mapping signal
+/// termination to `128 + signal` on Unix (with `1` fallback).
+pub(super) fn exit_status_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return normalize_exit_code(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(signal) = status.signal() {
+            return normalize_exit_code(128 + signal);
+        }
+    }
+    1
+}
+
 /// Get the Python executable (prefers python3)
 pub(super) fn get_python_executable() -> String {
     if which::which("python3").is_ok() {
@@ -88,7 +120,11 @@ pub(super) fn execute_with_capture_and_args(
         command: display_command.unwrap_or(command).to_string(),
         stdout,
         stderr,
-        exit_code: output.status.code(),
+        exit_code: if output.status.success() {
+            Some(0)
+        } else {
+            Some(exit_status_code(output.status))
+        },
         duration_ms: start.elapsed().as_millis(),
         started_at,
     })
@@ -124,18 +160,9 @@ pub(super) fn execute_single_shell_invocation_with_args(
         .status()?;
 
     if !status.success() {
-        let code = status.code().unwrap_or(-1);
-        if code == 2
-            && matches!(
-                interpreter,
-                TranspilerInterpreter::Sh | TranspilerInterpreter::Bash
-            )
-        {
-            eprintln!(
-                "\nhint: exit code 2 typically indicates a syntax error in the function body"
-            );
-        }
-        return Err(format!("{interpreter_name}: command failed (exit code {code})").into());
+        return Err(Box::new(super::ExitCodeError::silent(exit_status_code(
+            status,
+        ))));
     }
 
     Ok(())
@@ -207,8 +234,9 @@ pub(super) fn execute_command_with_args(
         .status()?;
 
     if !status.success() {
-        let code = status.code().unwrap_or(-1);
-        eprintln!("{shell_cmd}: command failed (exit code {code})");
+        return Err(Box::new(super::ExitCodeError::silent(exit_status_code(
+            status,
+        ))));
     }
 
     Ok(())
@@ -515,5 +543,30 @@ mod tests {
     fn test_get_python_executable_returns_valid() {
         let result = get_python_executable();
         assert!(result == "python3" || result == "python");
+    }
+
+    #[test]
+    fn test_normalize_exit_code() {
+        assert_eq!(normalize_exit_code(0), 1);
+        assert_eq!(normalize_exit_code(-1), 1);
+        assert_eq!(normalize_exit_code(2), 2);
+        assert_eq!(normalize_exit_code(42), 42);
+        assert_eq!(normalize_exit_code(143), 143);
+        assert_eq!(normalize_exit_code(255), 255);
+        if cfg!(unix) {
+            // Multiple of 256 must not wrap to 0 on Unix
+            assert_eq!(normalize_exit_code(256), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_exit_status_code_signal() {
+        let status = Command::new("sh")
+            .args(["-c", "kill -TERM $$"])
+            .status()
+            .expect("spawn sh");
+        assert!(!status.success());
+        assert_eq!(exit_status_code(status), 128 + 15);
     }
 }

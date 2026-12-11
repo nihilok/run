@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Error carrying a specific process exit code and optional error message.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ExitCodeError {
     pub code: i32,
     pub message: Option<String>,
@@ -309,7 +309,8 @@ impl Interpreter {
     /// Validate CLI arguments against the resolved target function's parameter signature.
     ///
     /// # Errors
-    /// Returns [`ExitCodeError`] (code 2) when required arguments are missing or
+    /// Returns [`ExitCodeError`] (code 2) when required arguments are missing,
+    /// extra positional arguments are passed without a `...rest` parameter, or
     /// supplied arguments fail declared type validation.
     pub fn validate_function_args(
         &self,
@@ -330,6 +331,15 @@ impl Interpreter {
     ) -> Result<(), Box<dyn std::error::Error>> {
         if params.is_empty() {
             return Ok(());
+        }
+
+        let has_rest = params.iter().any(|p| p.is_rest);
+        if !has_rest && args.len() > params.len() {
+            return Err(Box::new(ExitCodeError::usage(format!(
+                "Too many arguments for '{function_name}': expected at most {}, got {}",
+                params.len(),
+                args.len()
+            ))));
         }
 
         let mut missing = Vec::new();
@@ -944,24 +954,32 @@ impl Interpreter {
                 cd_dir.as_deref(),
             )
         } else if is_shell {
-            // Shell functions without named params: apply substitution only to the body
-            // so that sibling helper function preambles are left intact.
-            // Applying substitution to the full combined script would incorrectly resolve
-            // positional params like ${1:-default} inside helper bodies at generation time.
-            let substituted_body = self.substitute_args(&rewritten_body, args);
+            // Shell functions without named params:
+            // For Sh/Bash, pass positional args natively via "$@" (`execute_with_mode_args`)
+            // without running text-based positional substitution on the body so `$1`, `${1:-default}`,
+            // `$@`, `"$@"`, `$#`, and `shift` work natively without corruption while keeping sibling
+            // helper preambles intact. For PowerShell (`Pwsh`), fall back to body substitution.
+            let is_pwsh = matches!(target_interpreter, TranspilerInterpreter::Pwsh);
+            let body = if is_pwsh {
+                self.substitute_args(&rewritten_body, args)
+            } else {
+                rewritten_body
+            };
             let combined_script = execution::build_combined_script(
                 var_preamble,
                 func_preamble,
-                substituted_body,
+                body,
                 is_shell,
                 &param_locals,
                 errexit,
             );
             let display_cmd = self.substitute_args(command_template, args);
-            self.execute_with_mode(
+            let shell_args: &[String] = if is_pwsh { &[] } else { args };
+            self.execute_with_mode_args(
                 &combined_script,
                 &target_interpreter,
                 Some(&display_cmd),
+                shell_args,
                 cd_dir.as_deref(),
             )
         } else {
@@ -1111,24 +1129,31 @@ impl Interpreter {
         let errexit = execution::errexit_prefix(&target_interpreter, attributes);
 
         if params.is_empty() {
-            // No named params: apply substitution only to the body so that sibling helper
-            // function preambles are left intact. Applying substitution to the full combined
-            // script would incorrectly resolve positional params like ${1:-default} inside
-            // helper bodies at script-generation time rather than at runtime.
-            let substituted_body = self.substitute_args(&rewritten_body, args);
+            // No named params: for Sh/Bash pass positional args natively via "$@"
+            // (`execute_with_mode_args`) so `$1`, `${1:-default}`, `$@`, `"$@"`, `$#`,
+            // and `shift` work natively without corrupting sibling helpers or quoted args.
+            // For PowerShell (`Pwsh`), fall back to body substitution.
+            let is_pwsh = matches!(target_interpreter, TranspilerInterpreter::Pwsh);
+            let body = if is_pwsh {
+                self.substitute_args(&rewritten_body, args)
+            } else {
+                rewritten_body
+            };
             let display_cmd = self.substitute_args(&full_script, args);
             let combined_script = execution::build_combined_script(
                 var_preamble,
                 func_preamble,
-                substituted_body,
+                body,
                 true,
                 &param_locals,
                 errexit,
             );
-            self.execute_with_mode(
+            let shell_args: &[String] = if is_pwsh { &[] } else { args };
+            self.execute_with_mode_args(
                 &combined_script,
                 &target_interpreter,
                 Some(&display_cmd),
+                shell_args,
                 cd_dir.as_deref(),
             )
         } else {
@@ -1259,11 +1284,9 @@ impl Interpreter {
             && code != 0
         {
             self.add_captured_output(output);
-            return Err(format!(
-                "{}: command failed (exit code {code})",
-                self.last_interpreter_name
-            )
-            .into());
+            return Err(Box::new(ExitCodeError::silent(shell::normalize_exit_code(
+                code,
+            ))));
         }
 
         // Store the captured output
@@ -1342,9 +1365,9 @@ impl Interpreter {
                     && code != 0
                 {
                     self.add_captured_output(output);
-                    return Err(
-                        format!("{interpreter_name}: command failed (exit code {code})").into(),
-                    );
+                    return Err(Box::new(ExitCodeError::silent(shell::normalize_exit_code(
+                        code,
+                    ))));
                 }
 
                 // Store the captured output
@@ -1972,5 +1995,70 @@ mod tests {
             .unwrap_err();
         let exit_err = err.downcast_ref::<ExitCodeError>().unwrap();
         assert_eq!(exit_err.code, 2);
+    }
+
+    #[test]
+    fn test_validate_params_rejects_extra_positional_args() {
+        use crate::ast::{ArgType, Parameter};
+
+        let params = vec![
+            Parameter {
+                name: "env".to_string(),
+                param_type: ArgType::String,
+                default_value: None,
+                is_rest: false,
+            },
+            Parameter {
+                name: "tag".to_string(),
+                param_type: ArgType::String,
+                default_value: Some("latest".to_string()),
+                is_rest: false,
+            },
+        ];
+
+        let err = Interpreter::validate_params(
+            "deploy",
+            &params,
+            &["prod".into(), "v1".into(), "extra".into()],
+        )
+        .unwrap_err();
+        let exit_err = err.downcast_ref::<ExitCodeError>().unwrap();
+        assert_eq!(exit_err.code, 2);
+        let msg = exit_err.message.as_deref().unwrap();
+        assert!(msg.contains("deploy"), "msg: {msg}");
+        assert!(msg.contains('2'), "msg: {msg}");
+        assert!(msg.contains('3'), "msg: {msg}");
+    }
+
+    #[test]
+    fn test_validate_params_allows_rest_and_empty_signatures() {
+        use crate::ast::{ArgType, Parameter};
+
+        let rest_params = vec![
+            Parameter {
+                name: "first".to_string(),
+                param_type: ArgType::String,
+                default_value: None,
+                is_rest: false,
+            },
+            Parameter {
+                name: "rest".to_string(),
+                param_type: ArgType::String,
+                default_value: None,
+                is_rest: true,
+            },
+        ];
+        assert!(
+            Interpreter::validate_params(
+                "wrap",
+                &rest_params,
+                &["cmd".into(), "a".into(), "b".into(), "c".into()]
+            )
+            .is_ok()
+        );
+        assert!(
+            Interpreter::validate_params("legacy", &[], &["a".into(), "b".into(), "c".into()])
+                .is_ok()
+        );
     }
 }

@@ -10,6 +10,7 @@
   ```
 - Parameters stay positional: the first CLI token maps to the first parameter, and so on.
 - Legacy `$1`, `$2`, `$@` work alongside named parameters for backward compatibility.
+- Functions without declared parameters (`f() { ... }` or `f() cmd`) forward CLI arguments natively (`"$@"`), so `$#`, `$1`, and `"$@"` see the actual CLI arguments passed.
 
 ## Defaults and required parameters
 - Provide defaults in the signature to make parameters optional:
@@ -19,6 +20,7 @@
   # run deploy staging v1.2.3 -> overrides the default
   ```
 - Calls missing a required argument fail before execution with exit code `2` and an error message naming the missing parameter(s).
+- Functions that declare named parameters without a `...rest` parameter reject extra positional arguments beyond the declared parameters (failing before execution with exit code `2` and an error naming the function, maximum expected count, and received count). Add a `...rest` parameter to accept arbitrary extra positional arguments.
 - Default values may be quoted; the target shell expands them.
 
 ## Rest parameters

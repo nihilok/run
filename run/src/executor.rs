@@ -217,7 +217,8 @@ fn execute_dependencies(
             let num_workers = stage.len().min(max_jobs);
             let task_queue = std::sync::Mutex::new(std::collections::VecDeque::from(stage.clone()));
             let aborted = std::sync::atomic::AtomicBool::new(false);
-            let first_error: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+            let first_error: std::sync::Mutex<Option<interpreter::ExitCodeError>> =
+                std::sync::Mutex::new(None);
             let results_by_task: std::sync::Mutex<
                 std::collections::HashMap<String, Vec<crate::ast::CommandOutput>>,
             > = std::sync::Mutex::new(std::collections::HashMap::new());
@@ -275,7 +276,13 @@ fn execute_dependencies(
                                 if let Ok(mut err_slot) = first_error.lock()
                                     && err_slot.is_none()
                                 {
-                                    *err_slot = Some(e.to_string());
+                                    let exit_err = e
+                                        .downcast_ref::<interpreter::ExitCodeError>()
+                                        .cloned()
+                                        .unwrap_or_else(|| {
+                                            interpreter::ExitCodeError::new(1, e.to_string())
+                                        });
+                                    *err_slot = Some(exit_err);
                                 }
                                 break;
                             }
@@ -293,8 +300,8 @@ fn execute_dependencies(
                 }
             }
 
-            if let Ok(Some(err_msg)) = first_error.into_inner() {
-                return Err(err_msg.into());
+            if let Ok(Some(exit_err)) = first_error.into_inner() {
+                return Err(Box::new(exit_err));
             }
         }
     } else {

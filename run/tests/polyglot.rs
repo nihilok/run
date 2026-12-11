@@ -876,3 +876,92 @@ check(count: int, ratio: float, flag: bool = true) {{
     assert!(stderr.contains("count"), "stderr: {stderr}");
     assert!(stderr.contains("abc"), "stderr: {stderr}");
 }
+
+#[test]
+fn test_polyglot_exit_code_propagation_stream_and_structured() {
+    let binary = get_binary_path();
+    let temp_dir = create_temp_dir();
+
+    create_runfile(
+        temp_dir.path(),
+        r#"
+# @shell python
+py_fail() {
+    import sys
+    print("py stdout")
+    print("py stderr", file=sys.stderr)
+    sys.exit(2)
+}
+
+# @shell node
+node_fail() {
+    console.error("node stderr");
+    process.exit(3);
+}
+
+# @shell ruby
+ruby_fail() {
+    warn "ruby stderr"
+    exit 4
+}
+"#,
+    );
+
+    if is_python_available() {
+        let py_stream = Command::new(&binary)
+            .arg("py_fail")
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(py_stream.status.code(), Some(2));
+        let py_stderr = String::from_utf8_lossy(&py_stream.stderr);
+        assert!(py_stderr.contains("py stderr"), "stderr: {py_stderr}");
+        assert!(
+            !py_stderr.contains("command failed (exit code"),
+            "unexpected wrapper line: {py_stderr}"
+        );
+
+        let py_json = Command::new(&binary)
+            .args(["-o", "json", "py_fail"])
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(py_json.status.code(), Some(2));
+        let json: serde_json::Value = serde_json::from_slice(&py_json.stdout).expect("valid JSON");
+        assert_eq!(json["success"], false);
+        assert_eq!(json["outputs"][0]["exit_code"], 2);
+
+        let py_md = Command::new(&binary)
+            .args(["-o", "markdown", "py_fail"])
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(py_md.status.code(), Some(2));
+        let md = String::from_utf8_lossy(&py_md.stdout);
+        assert!(md.contains("**Exit Code:** 2"), "md: {md}");
+    }
+
+    if is_node_available() {
+        let node_stream = Command::new(&binary)
+            .arg("node_fail")
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(node_stream.status.code(), Some(3));
+        assert!(
+            !String::from_utf8_lossy(&node_stream.stderr).contains("command failed (exit code")
+        );
+    }
+
+    if is_ruby_available() {
+        let ruby_stream = Command::new(&binary)
+            .arg("ruby_fail")
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute command");
+        assert_eq!(ruby_stream.status.code(), Some(4));
+        assert!(
+            !String::from_utf8_lossy(&ruby_stream.stderr).contains("command failed (exit code")
+        );
+    }
+}
