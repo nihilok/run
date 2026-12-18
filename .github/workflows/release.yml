@@ -22,10 +22,8 @@ jobs:
             target: x86_64-unknown-linux-musl
             archive: tar.gz
           - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
             target: aarch64-apple-darwin
+            extra_target: x86_64-apple-darwin
             archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -37,21 +35,24 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.extra_target && format('{0},{1}', matrix.target, matrix.extra_target) || matrix.target }}
 
       - name: Install musl-tools (Linux musl only)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }} --package run --bin run
+        run: |
+          for target in ${{ matrix.target }} ${{ matrix.extra_target }}; do
+            cargo build --release --target "$target" --package run --bin run
+          done
 
       - name: Create archive (Unix)
         if: matrix.archive == 'tar.gz'
         run: |
-          cd target/${{ matrix.target }}/release
-          tar czf ../../../run-${{ matrix.target }}.tar.gz run
-          cd -
+          for target in ${{ matrix.target }} ${{ matrix.extra_target }}; do
+            tar czf "run-${target}.tar.gz" -C "target/${target}/release" run
+          done
 
       - name: Create archive (Windows)
         if: matrix.archive == 'zip'
@@ -65,7 +66,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: run-${{ matrix.target }}
-          path: run-${{ matrix.target }}.${{ matrix.archive }}
+          path: run-*.${{ matrix.archive }}
 
   release:
     name: Create Release
