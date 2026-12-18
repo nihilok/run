@@ -35,9 +35,9 @@ jobs:
 
       - name: Deploy to server
         run: |
-          rsync -avz --delete -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+          rsync -avz --delete --rsync-path="sudo -u user-data rsync" -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
             book/ ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/home/user-data/www/runtool.dev/docs/
-          rsync -avz -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+          rsync -avz --rsync-path="sudo -u user-data rsync" -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
             website/index.html ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/home/user-data/www/runtool.dev/index.html
 
       - name: Cleanup
